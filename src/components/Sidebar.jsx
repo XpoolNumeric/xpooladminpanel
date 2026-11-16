@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { LogOut, X, Menu, Shield, Wallet, Map, Users, Navigation, Settings as SettingsIcon, FileText, Database, LayoutDashboard, ChevronRight, Bell } from 'lucide-react';
+import { LogOut, X, Menu, Shield, Wallet, Map, Users, Navigation, Settings as SettingsIcon, FileText, Database, LayoutDashboard, ChevronRight, Bell, Tag } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { useStaffAuth } from '../context/StaffAuthContext';
@@ -27,6 +27,7 @@ const Sidebar = ({ isOpen, setIsOpen }) => {
         { label: 'Driver Proofs & Approvals', icon: Shield,          path: '/approvals',          permission: 'driver_approvals.view' },
         { label: 'All Users',                 icon: Users,           path: '/users',              permission: 'users.view' },
         { label: 'All Trips',         icon: Map,             path: '/trips',              permission: 'trips.view' },
+        { label: 'Coupons & Offers',  icon: Tag,             path: '/coupons',            permission: 'settings.view' },
         { label: 'Withdrawals',       icon: Wallet,          path: '/withdrawals',        permission: 'financials.view' },
         { label: 'Live Radar',        icon: Navigation,      path: '/live-tracking',      permission: 'trips.view' },
         { label: 'Push Notifications',icon: Bell,            path: '/push-notifications', permission: 'notifications.view' },

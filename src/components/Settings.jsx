@@ -4,13 +4,15 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
     Save, Loader2, DollarSign, Settings as SettingsIcon, Percent, MapPin,
     TrendingUp, Zap, AlertTriangle, Check, ChevronDown, ChevronUp,
-    RotateCcw, Shield, IndianRupee, Layers, Car, Route, Info, Landmark, Users
+    RotateCcw, Shield, ShieldCheck, IndianRupee, Layers, Car, Route, Info, Landmark, Users, CreditCard
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import PageLayout from './shared/PageLayout';
 import { formatCurrency } from '../lib/utils';
 import StaffManagementSection from './StaffManagementSection';
 import StaffAuditLogsSection from './StaffAuditLogsSection';
+import AuthSettingsSection from './AuthSettingsSection';
+import PaymentMonitoringSection from './PaymentMonitoringSection';
 import { useStaffAuth } from '../context/StaffAuthContext';
 
 // ─── Default Tier Data (mirrors calculate-fare edge function) ────────────────
@@ -47,7 +49,7 @@ const TIER_COLORS = [
 // ─── Settings Component ─────────────────────────────────────────────────────
 function Settings() {
     const { hasPermission } = useStaffAuth();
-    const [activeTab, setActiveTab] = useState('pricing'); // 'pricing' | 'staff' | 'audit'
+    const [activeTab, setActiveTab] = useState('pricing'); // 'pricing' | 'auth' | 'staff' | 'audit'
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [settings, setSettings] = useState(DEFAULT_SETTINGS);
@@ -237,6 +239,30 @@ function Settings() {
                             Platform Pricing & Tiers
                         </button>
                         <button
+                            onClick={() => setActiveTab('payments')}
+                            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shrink-0 ${
+                                activeTab === 'payments'
+                                    ? 'bg-amber-500 text-white shadow-md shadow-amber-500/20'
+                                    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+                            }`}
+                            data-testid="tab-payment-settings"
+                        >
+                            <CreditCard size={15} />
+                            Payment Gateway & Transactions
+                        </button>
+                        <button
+                            onClick={() => setActiveTab('auth')}
+                            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shrink-0 ${
+                                activeTab === 'auth'
+                                    ? 'bg-amber-500 text-white shadow-md shadow-amber-500/20'
+                                    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+                            }`}
+                            data-testid="tab-auth-settings"
+                        >
+                            <ShieldCheck size={15} />
+                            Authentication Settings
+                        </button>
+                        <button
                             onClick={() => setActiveTab('staff')}
                             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shrink-0 ${
                                 activeTab === 'staff'
@@ -259,6 +285,12 @@ function Settings() {
                             Administrative Audit Logs
                         </button>
                     </div>
+
+                    {/* ── Tab Content: Payment Monitoring ─────────────── */}
+                    {activeTab === 'payments' && <PaymentMonitoringSection />}
+
+                    {/* ── Tab Content: Authentication Settings ─────────── */}
+                    {activeTab === 'auth' && <AuthSettingsSection />}
 
                     {/* ── Tab Content: Staff Management ────────────────── */}
                     {activeTab === 'staff' && <StaffManagementSection />}

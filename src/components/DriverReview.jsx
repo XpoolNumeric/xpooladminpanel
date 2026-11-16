@@ -32,6 +32,12 @@ const extractStoragePath = (rawPath, folder) => {
     return clean;
 };
 
+const isPdfDocument = (url) => {
+    if (!url) return false;
+    const clean = String(url).split('?')[0].toLowerCase();
+    return clean.endsWith('.pdf') || clean.includes('/pdf') || clean.includes('application/pdf');
+};
+
 const GlobalStyles = () => (
     <style>{`
       .inter-font { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
@@ -93,7 +99,7 @@ function DriverReview() {
     const navigate = useNavigate();
     const [driver, setDriver] = useState(null);
     const [loading, setLoading] = useState(true);
-    const [imageModal, setImageModal] = useState({ open: false, url: '', label: '' });
+    const [imageModal, setImageModal] = useState({ open: false, url: '', label: '', isPdf: false });
     const [confirmModal, setConfirmModal] = useState({ open: false, action: '', status: '' });
     const [actionLoading, setActionLoading] = useState(false);
     const [sidebarOpen, setSidebarOpen] = useState(typeof window !== 'undefined' ? window.innerWidth >= 1024 : false);
@@ -768,7 +774,7 @@ function DriverReview() {
                 {imageModal.open && (
                     <motion.div
                         initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                        onClick={() => setImageModal({ open: false, url: '', label: '' })}
+                        onClick={() => setImageModal({ open: false, url: '', label: '', isPdf: false })}
                         className="fixed inset-0 bg-gray-900/80 backdrop-blur-sm z-[100] flex items-center justify-center p-4 sm:p-8"
                     >
                         <motion.div
@@ -777,7 +783,14 @@ function DriverReview() {
                             className="bg-white rounded-3xl overflow-hidden shadow-2xl flex flex-col max-w-4xl w-full max-h-[90vh]"
                         >
                             <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 bg-gray-50/50">
-                                <h3 className="font-bold text-gray-900 text-lg">{imageModal.label}</h3>
+                                <div className="flex items-center gap-2">
+                                    <h3 className="font-bold text-gray-900 text-lg">{imageModal.label}</h3>
+                                    {imageModal.isPdf && (
+                                        <span className="text-[10px] font-extrabold bg-red-100 text-red-700 px-2 py-0.5 rounded border border-red-200">
+                                            PDF
+                                        </span>
+                                    )}
+                                </div>
                                 <div className="flex items-center gap-2">
                                     <a
                                         href={imageModal.url}
@@ -788,11 +801,32 @@ function DriverReview() {
                                     >
                                         <ExternalLink size={18} />
                                     </a>
-                                    <button onClick={() => setImageModal({ open: false, url: '', label: '' })} className="p-2 text-gray-400 hover:text-gray-900 hover:bg-gray-100 rounded-full transition-colors"><X size={24} /></button>
+                                    <button onClick={() => setImageModal({ open: false, url: '', label: '', isPdf: false })} className="p-2 text-gray-400 hover:text-gray-900 hover:bg-gray-100 rounded-full transition-colors"><X size={24} /></button>
                                 </div>
                             </div>
-                            <div className="p-4 bg-gray-900/5 flex-1 overflow-auto flex items-center justify-center min-h-[300px]">
-                                <img src={imageModal.url} alt={imageModal.label} className="max-w-full max-h-[75vh] object-contain rounded-xl shadow-lg border border-gray-200" />
+                            <div className="p-4 bg-gray-900/5 flex-1 overflow-auto flex items-center justify-center min-h-[350px]">
+                                {imageModal.isPdf ? (
+                                    <div className="w-full h-[75vh] flex flex-col">
+                                        <div className="flex items-center justify-between bg-amber-50 border border-amber-200 px-4 py-2 rounded-xl mb-3 text-xs text-amber-900 font-semibold">
+                                            <span>Interactive PDF Viewer</span>
+                                            <a
+                                                href={imageModal.url}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="inline-flex items-center gap-1 bg-amber-600 hover:bg-amber-700 text-white px-3 py-1 rounded-lg text-xs font-bold transition-colors"
+                                            >
+                                                <ExternalLink size={14} /> Open in New Tab
+                                            </a>
+                                        </div>
+                                        <iframe
+                                            src={imageModal.url}
+                                            title={imageModal.label}
+                                            className="w-full flex-1 rounded-xl border border-gray-200 shadow-inner bg-white"
+                                        />
+                                    </div>
+                                ) : (
+                                    <img src={imageModal.url} alt={imageModal.label} className="max-w-full max-h-[75vh] object-contain rounded-xl shadow-lg border border-gray-200" />
+                                )}
                             </div>
                         </motion.div>
                     </motion.div>
@@ -847,13 +881,17 @@ const PhotoCard = ({ label, url, onOpen, isLoading = false }) => {
     const [imgStatus, setImgStatus] = useState('loading'); // 'loading' | 'loaded' | 'error' | 'empty'
     const [retryCount, setRetryCount] = useState(0);
 
+    const isPdf = isPdfDocument(url);
+
     useEffect(() => {
         if (!url) {
             setImgStatus('empty');
+        } else if (isPdf) {
+            setImgStatus('loaded');
         } else {
             setImgStatus('loading');
         }
-    }, [url, retryCount]);
+    }, [url, retryCount, isPdf]);
 
     if (!url) {
         return (
@@ -865,9 +903,48 @@ const PhotoCard = ({ label, url, onOpen, isLoading = false }) => {
         );
     }
 
+    if (isPdf) {
+        return (
+            <div
+                onClick={() => onOpen({ open: true, url, label, isPdf: true })}
+                className="relative aspect-square rounded-2xl border-2 border-red-200 bg-gradient-to-br from-red-50/70 via-white to-amber-50/70 overflow-hidden flex flex-col items-center justify-center p-3 text-center group cursor-pointer shadow-sm hover:shadow-md hover:border-red-400 transition-all"
+            >
+                <div className="w-12 h-12 rounded-2xl bg-red-100 border border-red-200 flex items-center justify-center text-red-600 mb-1.5 group-hover:scale-105 transition-transform shadow-xs">
+                    <FileText size={26} />
+                </div>
+                <span className="text-[11px] font-extrabold text-gray-900 uppercase tracking-tight">{label}</span>
+                <span className="text-[9px] font-bold text-red-700 bg-red-100 border border-red-200 px-2 py-0.5 rounded-full mt-1">
+                    PDF Document
+                </span>
+                <p className="text-[9px] text-gray-500 mt-1 font-medium">Click to view document</p>
+                <div className="flex items-center gap-1.5 mt-2">
+                    <button
+                        type="button"
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onOpen({ open: true, url, label, isPdf: true });
+                        }}
+                        className="text-[9px] font-bold bg-white text-gray-700 px-2.5 py-1 rounded-md border border-gray-200 shadow-xs hover:bg-gray-50 flex items-center gap-1"
+                    >
+                        <Eye size={11} /> View
+                    </button>
+                    <a
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="text-[9px] font-bold bg-red-600 text-white px-2.5 py-1 rounded-md shadow-xs hover:bg-red-700 flex items-center gap-1"
+                    >
+                        <ExternalLink size={11} /> Raw
+                    </a>
+                </div>
+            </div>
+        );
+    }
+
     return (
         <div
-            onClick={() => imgStatus === 'loaded' && onOpen({ open: true, url, label })}
+            onClick={() => imgStatus === 'loaded' && onOpen({ open: true, url, label, isPdf: false })}
             className={cn(
                 "relative aspect-square rounded-2xl border-2 overflow-hidden flex flex-col group transition-all",
                 imgStatus === 'loaded'
@@ -890,7 +967,7 @@ const PhotoCard = ({ label, url, onOpen, isLoading = false }) => {
                     <AlertTriangle size={24} className="text-amber-600 mb-1" />
                     <span className="text-[11px] font-bold text-gray-900 uppercase tracking-tight">{label}</span>
                     <span className="text-[10px] font-semibold text-amber-700 mt-0.5">Scan Unreadable</span>
-                    <p className="text-[9px] text-gray-500 mt-0.5 leading-tight">File corrupted or 2-byte test data</p>
+                    <p className="text-[9px] text-gray-500 mt-0.5 leading-tight">File corrupted or 2-byte legacy data</p>
                     <div className="flex items-center gap-1.5 mt-2">
                         <button
                             type="button"

@@ -17,6 +17,7 @@ import LogsPanel from './components/LogsPanel';
 import AdminNotifications from './components/AdminNotifications';
 import PendingDrivers from './components/PendingDrivers';
 import PushNotifications from './components/PushNotifications';
+import CouponManagement from './components/CouponManagement';
 import { StaffAuthProvider, useStaffAuth } from './context/StaffAuthContext';
 import './App.css';
 
@@ -223,6 +224,7 @@ function App() {
                         <Route path="/dashboard" element={<PrivateRoute requiredPermission="dashboard.view"><Dashboard /></PrivateRoute>} />
                         <Route path="/users" element={<PrivateRoute requiredPermission="users.view"><AllUsers /></PrivateRoute>} />
                         <Route path="/trips" element={<PrivateRoute requiredPermission="trips.view"><AllTrips /></PrivateRoute>} />
+                        <Route path="/coupons" element={<PrivateRoute requiredPermission="settings.view"><CouponManagement /></PrivateRoute>} />
                         <Route path="/approvals" element={<PrivateRoute requiredPermission="driver_approvals.view"><PendingDrivers /></PrivateRoute>} />
                         <Route path="/driver/:id" element={<PrivateRoute requiredPermission="driver_approvals.view"><DriverReview /></PrivateRoute>} />
                         <Route path="/withdrawals" element={<PrivateRoute requiredPermission="financials.view"><WithdrawalRequests /></PrivateRoute>} />
