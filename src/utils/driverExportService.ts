@@ -243,7 +243,7 @@ export async function downloadExportArchiveWithConfirmation(params: {
     archiveFilename?: string;
 }): Promise<{ exportRecord: DriverExportRecord; bytesDownloaded: number; archiveFilename: string }> {
     let url = params.signedUrl || '';
-    let filename = params.archiveFilename || `XPOOL_Driver_Export_${params.driverId.slice(0, 8)}.zip`;
+    let filename = params.archiveFilename || `XPROOF_${params.driverId.slice(0, 8)}.zip`;
 
     if (!url) {
         const res = await getExportDownloadUrl(params.driverId, params.exportId);
