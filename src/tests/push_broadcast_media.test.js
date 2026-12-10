@@ -43,5 +43,31 @@ describe('Admin Rich Push Broadcast Console', () => {
         assert.ok(compSrc.includes('idempotencyKeyRef'));
         assert.ok(compSrc.includes('extractFunctionErrorMessage'));
         assert.ok(compSrc.includes('lastBroadcastTelemetry'));
+        assert.ok(compSrc.includes('generatePushCopyWithOpenRouter'));
+    });
+
+    it('Admin AI uses server-side OpenRouter via admin-ai Edge Function with zero client secret exposure', () => {
+        const aiSvcSrc = fs.readFileSync(
+            path.join(ROOT, 'src/utils/adminAiService.ts'),
+            'utf8'
+        );
+        const driverReviewSrc = fs.readFileSync(
+            path.join(ROOT, 'src/components/DriverReview.jsx'),
+            'utf8'
+        );
+        const pushSrc = fs.readFileSync(
+            path.join(ROOT, 'src/components/PushNotifications.tsx'),
+            'utf8'
+        );
+
+        assert.ok(aiSvcSrc.includes("supabase.functions.invoke('admin-ai'"));
+        assert.ok(aiSvcSrc.includes("mode: 'push_copy'"));
+        assert.ok(aiSvcSrc.includes("mode: 'document_ocr'"));
+        assert.ok(driverReviewSrc.includes('verifyDriverDocumentWithOpenRouter'));
+        assert.ok(!driverReviewSrc.includes('VITE_OPENROUTER_API_KEY'));
+        assert.ok(!driverReviewSrc.includes('VITE_GEMINI_API_KEY'));
+        assert.ok(!pushSrc.includes('VITE_OPENROUTER_API_KEY'));
+        assert.ok(!pushSrc.includes('VITE_GEMINI_API_KEY'));
+        assert.ok(!aiSvcSrc.includes('sk-or-v1'));
     });
 });

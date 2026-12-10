@@ -17,6 +17,7 @@ import {
     formatBytes,
     UploadedNotificationMedia,
 } from '../utils/notificationImageHelper';
+import { generatePushCopyWithOpenRouter } from '../utils/adminAiService';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type NotificationType = 'info' | 'success' | 'alert';
@@ -292,56 +293,27 @@ const PushNotifications = () => {
         toast.success('Form reset');
     };
 
-    // ─── AI Generation ─────────────────────────────────────────────────
+    // ─── AI Generation (OpenRouter via Admin Edge Function) ─────────────
     const generateContent = useCallback(async () => {
-        const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
-        if (!apiKey) { toast.error('Gemini API key is not configured in .env'); return; }
+        if (!canManage) {
+            toast.error('Missing permission: notifications.manage');
+            return;
+        }
 
         setIsGenerating(true);
         const loadingToast = toast.loading('AI is crafting your message… ✨');
 
         try {
-            const audienceMap = { all: 'everyone', drivers: 'drivers', passengers: 'passengers' };
-            const toneMap = {
-                casual: 'casual, friendly, use emojis',
-                urgent: 'urgent, action-oriented, create FOMO',
-                professional: 'professional, clear, trustworthy',
-                inspirational: 'inspiring, motivational, community-focused'
-            };
-            const contextSeed = (title || message)
-                ? `Context from user: Title="${title}", Message="${message}". `
-                : 'Create something fresh and engaging.';
+            const generated = await generatePushCopyWithOpenRouter({
+                targetAudience: target,
+                category,
+                tone: aiTone,
+                contextTitle: title,
+                contextMessage: message,
+            });
 
-            const prompt = `You are an expert copywriter for a ride-sharing/carpooling app named "Xpool". 
-Write a short, engaging push notification targeted at ${audienceMap[target]} under category "${category}".
-Tone: ${toneMap[aiTone]}.
-${contextSeed}
-Respond ONLY with a valid JSON object containing exactly two keys:
-- "title": (max 45 characters, include an appropriate emoji, catchy)
-- "message": (max 150 characters, persuasive and clear)
-Never include markdown formatting blocks. Just the raw JSON.`;
-
-            const response = await fetch(
-                `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-                {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        contents: [{ parts: [{ text: prompt }] }],
-                        generationConfig: { temperature: 0.8, topK: 40, topP: 0.95 }
-                    })
-                }
-            );
-
-            const data = await response.json();
-            if (!response.ok) throw new Error(data.error?.message || 'Failed to generate AI response.');
-
-            const textResponse = data.candidates[0].content.parts[0].text;
-            const cleanedText = textResponse.replace(/```json/gi, '').replace(/```/g, '').trim();
-            const jsonContent = JSON.parse(cleanedText);
-
-            setTitle((jsonContent.title || '').slice(0, TITLE_MAX));
-            setMessage((jsonContent.message || '').slice(0, MESSAGE_MAX));
+            if (generated.title) setTitle(generated.title.slice(0, TITLE_MAX));
+            if (generated.message) setMessage(generated.message.slice(0, MESSAGE_MAX));
             toast.success('AI Content Generated! ✨', { id: loadingToast });
         } catch (error) {
             console.error('AI Generation Error:', error);
@@ -349,7 +321,7 @@ Never include markdown formatting blocks. Just the raw JSON.`;
         } finally {
             setIsGenerating(false);
         }
-    }, [target, category, title, message, aiTone]);
+    }, [canManage, target, category, title, message, aiTone]);
 
     // ─── Template Application ──────────────────────────────────────────
     const applyTemplate = (template: QuickTemplate) => {

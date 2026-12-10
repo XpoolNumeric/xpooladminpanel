@@ -1,6 +1,7 @@
 import React, { useEffect, useState, memo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
+import { verifyDriverDocumentWithOpenRouter } from '../utils/adminAiService';
 import { ArrowLeft, Check, X, Loader2, FileText, Smartphone, Mail, Calendar, Briefcase, MapPin, ZoomIn, Car, FileCheck, Info, Search, Clock, Power, Bell, Edit2, Save, User, Zap, ShieldCheck, AlertTriangle, ExternalLink, RefreshCw, Eye } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Sidebar from './Sidebar';
@@ -212,101 +213,11 @@ function DriverReview() {
         try {
             const frontBase64 = frontUrl ? await urlToBase64(frontUrl) : null;
             const backBase64 = backUrl ? await urlToBase64(backUrl) : null;
-            const openRouterKey = import.meta.env.VITE_OPENROUTER_API_KEY;
-            const geminiKey = import.meta.env.VITE_GEMINI_API_KEY;
-
-            const baseInstruction = `You are a specialized AI anti-fraud OCR system for Indian Government Documents. Extract text accurately. Return ONLY a single raw JSON object matching the requested schema. No markdown backticks, no explanatory text.`;
-            let instruction = '';
-
-            if (type === 'DL') {
-                instruction = `${baseInstruction}\nAnalyze Driving License (DL). Return strictly:\n{\n  "extracted_data": { "name": "FULL NAME", "dl_number": "DL NUMBER", "dob": "YYYY-MM-DD" }\n}`;
-            } else if (type === 'RC') {
-                instruction = `${baseInstruction}\nAnalyze Registration Certificate (RC). Return strictly:\n{\n  "extracted_data": { "name": "OWNER NAME", "vehicle_number": "VEHICLE REG NUMBER", "vehicle_class": "4-Wheeler or 2-Wheeler" }\n}`;
-            } else if (type === 'ID') {
-                instruction = `${baseInstruction}\nAnalyze Aadhaar or PAN card. Return strictly:\n{\n  "extracted_data": { "name": "FULL NAME", "id_number": "AADHAAR OR PAN NUMBER" }\n}`;
-            }
-
-            // 1. Primary: OpenRouter Vision API
-            if (openRouterKey) {
-                const userContent = [{ type: 'text', text: instruction }];
-                if (frontBase64) {
-                    userContent.push({
-                        type: 'image_url',
-                        image_url: { url: `data:image/jpeg;base64,${frontBase64}` }
-                    });
-                }
-                if (backBase64) {
-                    userContent.push({
-                        type: 'image_url',
-                        image_url: { url: `data:image/jpeg;base64,${backBase64}` }
-                    });
-                }
-
-                // Supported vision models (free tier prioritized, fallback to paid if credits added)
-                const models = [
-                    'nvidia/nemotron-3.5-super-vl:free',
-                    'google/gemini-2.5-flash',
-                    'google/gemini-flash-1.5'
-                ];
-
-                for (const model of models) {
-                    try {
-                        const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-                            method: 'POST',
-                            headers: {
-                                'Content-Type': 'application/json',
-                                'Authorization': `Bearer ${openRouterKey}`,
-                                'HTTP-Referer': window.location.origin || 'https://xpool.app',
-                                'X-Title': 'Xpool Driver Proof AI'
-                            },
-                            body: JSON.stringify({
-                                model,
-                                messages: [{ role: 'user', content: userContent }],
-                                temperature: 0.1
-                            })
-                        });
-
-                        if (response.ok) {
-                            const data = await response.json();
-                            const rawText = data.choices?.[0]?.message?.content;
-                            if (rawText) {
-                                const cleanJson = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
-                                return JSON.parse(cleanJson);
-                            }
-                        }
-                    } catch (modelErr) {
-                        console.warn(`[OpenRouter] Model ${model} attempt error, continuing...`, modelErr);
-                    }
-                }
-            }
-
-            // 2. Secondary: Fallback to Direct Google Gemini API
-            if (geminiKey) {
-                const parts = [{ text: instruction }];
-                if (frontBase64) parts.push({ inline_data: { mime_type: "image/jpeg", data: frontBase64 } });
-                if (backBase64) parts.push({ inline_data: { mime_type: "image/jpeg", data: backBase64 } });
-
-                const requestBody = {
-                    contents: [{ parts }],
-                    generationConfig: { response_mime_type: "application/json", temperature: 0.1 }
-                };
-
-                const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${geminiKey}`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(requestBody),
-                });
-
-                if (response.ok) {
-                    const data = await response.json();
-                    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                    if (text) {
-                        return JSON.parse(text.replace(/```json/g, '').replace(/```/g, '').trim());
-                    }
-                }
-            }
-
-            throw new Error("No AI OCR provider responded successfully.");
+            return await verifyDriverDocumentWithOpenRouter({
+                docType: type,
+                frontBase64,
+                backBase64,
+            });
         } catch (e) {
             console.error(`Error verifying ${type}:`, e);
             return null;
