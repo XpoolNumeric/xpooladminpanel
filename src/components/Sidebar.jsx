@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { LogOut, X, Menu, Shield, Wallet, Map, Users, Navigation, Settings as SettingsIcon, FileText, Database, LayoutDashboard, ChevronRight, Bell, Tag } from 'lucide-react';
+import { LogOut, X, Menu, Shield, Wallet, Map, Users, Navigation, Compass, Settings as SettingsIcon, FileText, Database, LayoutDashboard, ChevronRight, Bell, Tag } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { useStaffAuth } from '../context/StaffAuthContext';
 import { ROLE_LABELS } from '../lib/staffService';
+import XpoolBrand from './shared/XpoolBrand';
 
 const Sidebar = ({ isOpen, setIsOpen }) => {
     const navigate = useNavigate();
@@ -23,17 +24,18 @@ const Sidebar = ({ isOpen, setIsOpen }) => {
     };
 
     const allNavItems = [
-        { label: 'Dashboard',                 icon: LayoutDashboard, path: '/dashboard',          permission: 'dashboard.view' },
-        { label: 'Driver Proofs & Approvals', icon: Shield,          path: '/approvals',          permission: 'driver_approvals.view' },
-        { label: 'All Users',                 icon: Users,           path: '/users',              permission: 'users.view' },
-        { label: 'All Trips',         icon: Map,             path: '/trips',              permission: 'trips.view' },
-        { label: 'Coupons & Offers',  icon: Tag,             path: '/coupons',            permission: 'settings.view' },
-        { label: 'Withdrawals',       icon: Wallet,          path: '/withdrawals',        permission: 'financials.view' },
-        { label: 'Live Radar',        icon: Navigation,      path: '/live-tracking',      permission: 'trips.view' },
-        { label: 'Push Notifications',icon: Bell,            path: '/push-notifications', permission: 'notifications.view' },
-        { label: 'Reports',           icon: FileText,        path: '/reports',            permission: 'reports.view' },
-        { label: 'Logs',              icon: Database,        path: '/logs',               permission: 'logs.view' },
-        { label: 'Settings',          icon: SettingsIcon,    path: '/settings',           permission: 'settings.view' },
+        { label: 'Dashboard', icon: LayoutDashboard, path: '/dashboard', permission: 'dashboard.view' },
+        { label: 'Driver Proofs & Approvals', icon: Shield, path: '/approvals', permission: 'driver_approvals.view' },
+        { label: 'All Users', icon: Users, path: '/users', permission: 'users.view' },
+        { label: 'All Trips', icon: Map, path: '/trips', permission: 'trips.view' },
+        { label: 'Passenger Driver Requests', icon: Compass, path: '/driver-requests', permission: 'trips.view' },
+        { label: 'Coupons & Offers', icon: Tag, path: '/coupons', permission: 'settings.view' },
+        { label: 'Withdrawals', icon: Wallet, path: '/withdrawals', permission: 'financials.view' },
+        { label: 'Live Radar', icon: Navigation, path: '/live-tracking', permission: 'trips.view' },
+        { label: 'Push Notifications', icon: Bell, path: '/push-notifications', permission: 'notifications.view' },
+        { label: 'Reports', icon: FileText, path: '/reports', permission: 'reports.view' },
+        { label: 'Logs', icon: Database, path: '/logs', permission: 'logs.view' },
+        { label: 'Settings', icon: SettingsIcon, path: '/settings', permission: 'settings.view' },
     ];
 
     // Filter nav items by effective permissions
@@ -68,14 +70,13 @@ const Sidebar = ({ isOpen, setIsOpen }) => {
                         <Menu size={22} strokeWidth={2.5} />
                     </button>
                     <div className="flex items-center gap-2.5">
-                        <img src="/XPOOL_LOGO.png" alt="XPOOL" className="h-9 w-9 rounded-xl object-cover shadow-sm bg-white p-0.5 border border-gray-100" />
                         <div className="flex flex-col">
-                            <span className="font-extrabold text-gray-900 tracking-tight leading-none text-[17px]">Xpool Admin</span>
+                            <XpoolBrand variant="header" iconSize={22} suffix="Admin" />
                             <span className="text-[9px] font-black text-amber-500 uppercase tracking-[0.2em] mt-0.5">Operations Panel</span>
                         </div>
                     </div>
                 </div>
-                
+
                 <div className="flex items-center gap-3">
                     <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 bg-emerald-50 rounded-full border border-emerald-100">
                         <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />

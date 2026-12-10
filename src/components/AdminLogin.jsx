@@ -6,6 +6,7 @@ import { motion, useReducedMotion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import GlobalStyles from './shared/GlobalStyles';
 import PulseBackground from './shared/PulseBackground';
+import XpoolBrand from './shared/XpoolBrand';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Main Component
@@ -124,17 +125,17 @@ function AdminLogin() {
                         className="mb-8 relative"
                     >
                         <div className="absolute inset-0 bg-amber-400 blur-2xl opacity-20 rounded-full"></div>
-                        <div className="relative w-20 h-20 bg-white rounded-2xl p-1 shadow-lg border border-gray-100 flex items-center justify-center -rotate-3 hover:rotate-0 transition-transform duration-300">
-                            <img src="/XPOOL_LOGO.png" alt="XPOOL" className="w-full h-full object-cover rounded-xl" />
+                        <div className="relative w-20 h-20 bg-white rounded-2xl p-2.5 shadow-lg border border-gray-100 flex items-center justify-center -rotate-3 hover:rotate-0 transition-transform duration-300">
+                            <XpoolBrand variant="icon" symbolOnly iconSize={52} />
                         </div>
                         <div className="absolute -bottom-2 -right-2 bg-amber-500 rounded-full p-1.5 shadow-md border-2 border-white">
                             <Shield size={16} className="text-white" />
                         </div>
                     </motion.div>
 
-                    <div className="text-center mb-8 w-full">
-                        <h2 className="text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight mb-2">
-                            Xpool Admin Portal
+                    <div className="text-center mb-8 w-full flex flex-col items-center">
+                        <h2 className="text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight mb-2 flex items-center justify-center">
+                            <XpoolBrand variant="header" iconSize={26} suffix="Admin Portal" />
                         </h2>
                         <p className="text-gray-500 text-sm font-medium">
                             Secure access to operational controls

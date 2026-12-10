@@ -113,10 +113,36 @@ function AdminNotifications() {
             })
             .subscribe();
 
+        // ── Passenger Driver Requests Events ─────────────────────────
+        const driverReqSub = supabase.channel('notify-driver-requests')
+            .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'passenger_driver_requests' }, (payload) => {
+                const req = payload.new;
+                toast.custom((t) => (
+                    <div className={`${t.visible ? 'animate-enter' : 'animate-leave'} max-w-sm w-full bg-white shadow-2xl rounded-2xl pointer-events-auto flex ring-1 ring-black/5 overflow-hidden`}>
+                        <div className="h-full w-1.5 bg-amber-500 shrink-0" />
+                        <div className="flex-1 w-0 p-4">
+                            <div className="flex items-start">
+                                <div className="flex-shrink-0">
+                                    <BellRing className="h-10 w-10 p-2.5 bg-amber-100 text-amber-600 rounded-xl" />
+                                </div>
+                                <div className="ml-3 flex-1">
+                                    <p className="text-sm font-bold text-gray-900">New Driver Request ({req.request_ref})</p>
+                                    <p className="mt-1 text-xs text-gray-500 font-medium">
+                                        {req.pickup_location || 'Pickup'} → {req.destination_location || 'Destination'}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                ), { duration: 6000 });
+            })
+            .subscribe();
+
         return () => {
             supabase.removeChannel(tripSub);
             supabase.removeChannel(driverSub);
             supabase.removeChannel(withdrawalSub);
+            supabase.removeChannel(driverReqSub);
         };
     }, []);
 

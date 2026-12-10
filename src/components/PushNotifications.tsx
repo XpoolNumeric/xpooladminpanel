@@ -1,18 +1,50 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
     Bell, Send, Users, AlertCircle, CheckCircle2, Info, Sparkles,
     Smartphone, Loader2, TrendingUp, Clock, Shield, Gift, Zap,
-    Trash2, RefreshCw, Radio, CheckCheck, AlertTriangle, Check
+    Trash2, RefreshCw, CheckCheck, AlertTriangle, Check,
+    ImagePlus, UploadCloud, X, Calendar, History, Eye, Tag, Link2, Ban
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import toast from 'react-hot-toast';
 import PageLayout from './shared/PageLayout';
 import { motion, AnimatePresence } from 'framer-motion';
+import XpoolBrand from './shared/XpoolBrand';
+import { useStaffAuth } from '../context/StaffAuthContext';
+import {
+    uploadNotificationImage,
+    cleanupUnusedNotificationImage,
+    formatBytes,
+    UploadedNotificationMedia,
+} from '../utils/notificationImageHelper';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type NotificationType = 'info' | 'success' | 'alert';
+type NotificationCategory = 'offers' | 'updates' | 'safety';
 type TargetAudience = 'all' | 'drivers' | 'passengers';
 type AITone = 'casual' | 'urgent' | 'professional' | 'inspirational';
+type ConsoleTab = 'compose' | 'history';
+
+interface BroadcastRecord {
+    id: string;
+    title: string;
+    message: string;
+    type: NotificationType;
+    category: NotificationCategory;
+    target_audience: TargetAudience;
+    image_url: string | null;
+    image_path: string | null;
+    deep_link: string | null;
+    scheduled_for: string | null;
+    status: 'draft' | 'scheduled' | 'sending' | 'sent' | 'partial' | 'failed' | 'cancelled';
+    total_recipients: number;
+    total_tokens: number;
+    delivered_count: number;
+    failed_count: number;
+    error_summary: string | null;
+    sent_at: string | null;
+    created_at: string;
+}
 
 interface QuickTemplate {
     id: string;
@@ -20,18 +52,33 @@ interface QuickTemplate {
     title: string;
     message: string;
     type: NotificationType;
+    category: NotificationCategory;
     audience: TargetAudience;
     icon: React.ReactNode;
 }
 
 // ─── Constants ───────────────────────────────────────────────────────────────
-const TITLE_MAX = 35;
-const MESSAGE_MAX = 120;
+const TITLE_MAX = 48;
+const MESSAGE_MAX = 160;
 
 const AUDIENCE_OPTIONS: { id: TargetAudience; label: string; icon: React.ReactNode }[] = [
     { id: 'all', label: 'Everyone', icon: <Users className="w-3.5 h-3.5" /> },
     { id: 'drivers', label: 'Drivers', icon: <TrendingUp className="w-3.5 h-3.5" /> },
     { id: 'passengers', label: 'Passengers', icon: <Clock className="w-3.5 h-3.5" /> },
+];
+
+const CATEGORY_OPTIONS: { id: NotificationCategory; label: string; badge: string }[] = [
+    { id: 'offers', label: 'Offers & Promos', badge: 'bg-amber-100 text-amber-800' },
+    { id: 'updates', label: 'Platform Updates', badge: 'bg-emerald-100 text-emerald-800' },
+    { id: 'safety', label: 'Safety Alerts', badge: 'bg-blue-100 text-blue-800' },
+];
+
+const DEEP_LINK_OPTIONS: { value: string; label: string }[] = [
+    { value: 'notifications', label: 'Notifications Inbox (Default)' },
+    { value: 'home', label: 'Home / Book a Ride' },
+    { value: 'bookings', label: 'My Bookings' },
+    { value: 'wallet', label: 'Wallet & Offers' },
+    { value: 'support', label: 'Help & Support' },
 ];
 
 const TONE_OPTIONS: { value: AITone; label: string }[] = [
@@ -47,22 +94,51 @@ const TYPE_CONFIG = {
     alert: { icon: AlertCircle, color: 'text-red-500', bg: 'bg-red-50', activeBg: 'bg-red-100', ring: 'ring-red-200' },
 } as const;
 
+const STATUS_STYLE: Record<string, string> = {
+    sent: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    partial: 'bg-amber-100 text-amber-800 border-amber-200',
+    scheduled: 'bg-indigo-100 text-indigo-800 border-indigo-200',
+    sending: 'bg-sky-100 text-sky-800 border-sky-200',
+    failed: 'bg-red-100 text-red-700 border-red-200',
+    cancelled: 'bg-gray-100 text-gray-500 border-gray-200',
+    draft: 'bg-gray-100 text-gray-700 border-gray-200',
+};
+
 const QUICK_TEMPLATES: QuickTemplate[] = [
-    { id: 'promo', name: 'Promo', title: '🎉 Special Offer Inside!', message: 'Enjoy 20% off your next 3 rides! Use code: XP2025', type: 'success', audience: 'all', icon: <Gift className="w-3.5 h-3.5" /> },
-    { id: 'safety', name: 'Safety', title: '🛡️ Safety First', message: 'Share your trip details with loved ones for added security.', type: 'alert', audience: 'all', icon: <Shield className="w-3.5 h-3.5" /> },
-    { id: 'driver', name: 'Bonus', title: '💰 Driver Bonus Active', message: 'Complete 10 trips today & earn $50 bonus! Limited time.', type: 'success', audience: 'drivers', icon: <TrendingUp className="w-3.5 h-3.5" /> },
-    { id: 'passenger', name: 'Reminder', title: '⏰ Ride Scheduled', message: 'Your ride to the airport is in 30 minutes. Your driver is on the way!', type: 'info', audience: 'passengers', icon: <Clock className="w-3.5 h-3.5" /> },
-    { id: 'urgent', name: 'Alert', title: '⚠️ Service Alert', message: 'Heavy rain expected. Expect longer wait times. Stay safe!', type: 'alert', audience: 'all', icon: <AlertTriangle className="w-3.5 h-3.5" /> },
+    { id: 'promo', name: 'Promo', title: '🎉 Special Offer Inside!', message: 'Enjoy 20% off your next 3 rides! Use code: XP2025', type: 'success', category: 'offers', audience: 'all', icon: <Gift className="w-3.5 h-3.5" /> },
+    { id: 'safety', name: 'Safety', title: '🛡️ Safety First', message: 'Share your live trip link with loved ones for added security.', type: 'alert', category: 'safety', audience: 'all', icon: <Shield className="w-3.5 h-3.5" /> },
+    { id: 'driver', name: 'Bonus', title: '💰 Driver Bonus Active', message: 'Complete 10 rides today & earn an extra ₹250 bonus! Limited time.', type: 'success', category: 'offers', audience: 'drivers', icon: <TrendingUp className="w-3.5 h-3.5" /> },
+    { id: 'passenger', name: 'Update', title: '✨ Faster Ride Matching', message: 'New nearby scheduled rides now match you with verified drivers faster.', type: 'info', category: 'updates', audience: 'passengers', icon: <Clock className="w-3.5 h-3.5" /> },
+    { id: 'urgent', name: 'Alert', title: '⚠️ Weather Advisory', message: 'Heavy rain expected in parts of the city. Plan pickups early and travel safe!', type: 'alert', category: 'safety', audience: 'all', icon: <AlertTriangle className="w-3.5 h-3.5" /> },
 ];
 
 // ─── Component ───────────────────────────────────────────────────────────────
 const PushNotifications = () => {
+    const { hasPermission } = useStaffAuth();
+    const canManage = hasPermission('notifications.manage');
+
+    const [activeTab, setActiveTab] = useState<ConsoleTab>('compose');
+
     // Form state
     const [title, setTitle] = useState('');
     const [message, setMessage] = useState('');
     const [type, setType] = useState<NotificationType>('info');
+    const [category, setCategory] = useState<NotificationCategory>('updates');
     const [target, setTarget] = useState<TargetAudience>('all');
+    const [deepLink, setDeepLink] = useState('notifications');
     const [aiTone, setAiTone] = useState<AITone>('professional');
+
+    // Scheduling
+    const [sendMode, setSendMode] = useState<'now' | 'schedule'>('now');
+    const [scheduledFor, setScheduledFor] = useState('');
+
+    // Image state
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const [uploadedMedia, setUploadedMedia] = useState<UploadedNotificationMedia | null>(null);
+    const [uploadProgress, setUploadProgress] = useState<number>(0);
+    const [isUploadingImage, setIsUploadingImage] = useState(false);
+    const [imageError, setImageError] = useState<string | null>(null);
+    const [isDraggingImage, setIsDraggingImage] = useState(false);
 
     // UI state
     const [isSending, setIsSending] = useState(false);
@@ -72,11 +148,37 @@ const PushNotifications = () => {
     const [keepAfterSend, setKeepAfterSend] = useState(false);
     const [showConfirmModal, setShowConfirmModal] = useState(false);
     const [lastSentCount, setLastSentCount] = useState<number | null>(null);
+    const [sendError, setSendError] = useState<string | null>(null);
+    const [lastBroadcastTelemetry, setLastBroadcastTelemetry] = useState<{
+        status: string;
+        totalRecipients: number;
+        totalTokens: number;
+        deliveredCount: number;
+        failedCount: number;
+        purgedCount: number;
+    } | null>(null);
+    const idempotencyKeyRef = useRef<string | null>(null);
 
-    // Derived state
+    // History state
+    const [history, setHistory] = useState<BroadcastRecord[]>([]);
+    const [historyLoading, setHistoryLoading] = useState(false);
+    const [historySearch, setHistorySearch] = useState('');
+    const [statusFilter, setStatusFilter] = useState<string>('all');
+    const [previewBroadcast, setPreviewBroadcast] = useState<BroadcastRecord | null>(null);
+    const [processingActionId, setProcessingActionId] = useState<string | null>(null);
+
     const isTitleValid = title.length <= TITLE_MAX;
     const isMessageValid = message.length <= MESSAGE_MAX;
-    const isFormValid = title.trim() && message.trim() && isTitleValid && isMessageValid;
+    const isScheduleValid = sendMode === 'now' || Boolean(scheduledFor);
+    const isFormValid = Boolean(
+        canManage &&
+        title.trim() &&
+        message.trim() &&
+        isTitleValid &&
+        isMessageValid &&
+        isScheduleValid &&
+        !isUploadingImage
+    );
     const currentTypeConfig = TYPE_CONFIG[type];
 
     // ─── Data Fetching ─────────────────────────────────────────────────
@@ -98,15 +200,105 @@ const PushNotifications = () => {
         }
     }, [target]);
 
-    useEffect(() => { fetchAudienceCount(); }, [fetchAudienceCount]);
+    const fetchBroadcastHistory = useCallback(async () => {
+        setHistoryLoading(true);
+        try {
+            const { data, error } = await supabase
+                .from('notification_broadcasts')
+                .select('*')
+                .order('created_at', { ascending: false })
+                .limit(60);
+
+            if (error) throw error;
+            setHistory((data as BroadcastRecord[]) || []);
+        } catch (error) {
+            console.error('Error loading broadcast history:', error);
+        } finally {
+            setHistoryLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        fetchAudienceCount();
+    }, [fetchAudienceCount]);
+
+    useEffect(() => {
+        fetchBroadcastHistory();
+    }, [fetchBroadcastHistory]);
+
+    // ─── Image Upload Handlers ─────────────────────────────────────────
+    const handleImageSelection = useCallback(async (file: File | undefined | null) => {
+        if (!file || !canManage) return;
+        setImageError(null);
+        setIsUploadingImage(true);
+        setUploadProgress(5);
+
+        const previousPath = uploadedMedia?.imagePath;
+
+        try {
+            const result = await uploadNotificationImage(file, supabase, {
+                onProgress: (pct) => setUploadProgress(pct),
+            });
+
+            setUploadedMedia(result);
+            toast.success(
+                `Image optimized (${formatBytes(result.originalSize)} → ${formatBytes(result.optimizedSize)})`
+            );
+
+            if (previousPath && previousPath !== result.imagePath) {
+                await cleanupUnusedNotificationImage(previousPath, supabase);
+            }
+        } catch (err: any) {
+            const msg = err?.message || 'Image upload failed.';
+            setImageError(msg);
+            toast.error(msg);
+        } finally {
+            setIsUploadingImage(false);
+            if (fileInputRef.current) {
+                fileInputRef.current.value = '';
+            }
+        }
+    }, [canManage, uploadedMedia?.imagePath]);
+
+    const handleRemoveImage = useCallback(async () => {
+        const prevPath = uploadedMedia?.imagePath;
+        setUploadedMedia(null);
+        setUploadProgress(0);
+        setImageError(null);
+        if (fileInputRef.current) {
+            fileInputRef.current.value = '';
+        }
+        if (prevPath) {
+            await cleanupUnusedNotificationImage(prevPath, supabase);
+            toast.success('Notification image removed');
+        }
+    }, [uploadedMedia?.imagePath]);
+
+    const handleResetForm = async () => {
+        if (uploadedMedia?.imagePath) {
+            await cleanupUnusedNotificationImage(uploadedMedia.imagePath, supabase);
+        }
+        setTitle('');
+        setMessage('');
+        setType('info');
+        setCategory('updates');
+        setTarget('all');
+        setDeepLink('notifications');
+        setSendMode('now');
+        setScheduledFor('');
+        setUploadedMedia(null);
+        setUploadProgress(0);
+        setImageError(null);
+        toast.success('Form reset');
+    };
 
     // ─── AI Generation ─────────────────────────────────────────────────
     const generateContent = useCallback(async () => {
         const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
-        if (!apiKey) { toast.error("Gemini API key is not configured in .env"); return; }
+        if (!apiKey) { toast.error('Gemini API key is not configured in .env'); return; }
 
         setIsGenerating(true);
-        const loadingToast = toast.loading("AI is crafting your message… ✨");
+        const loadingToast = toast.loading('AI is crafting your message… ✨');
 
         try {
             const audienceMap = { all: 'everyone', drivers: 'drivers', passengers: 'passengers' };
@@ -121,12 +313,12 @@ const PushNotifications = () => {
                 : 'Create something fresh and engaging.';
 
             const prompt = `You are an expert copywriter for a ride-sharing/carpooling app named "Xpool". 
-Write a short, engaging push notification targeted at ${audienceMap[target]}.
+Write a short, engaging push notification targeted at ${audienceMap[target]} under category "${category}".
 Tone: ${toneMap[aiTone]}.
 ${contextSeed}
 Respond ONLY with a valid JSON object containing exactly two keys:
-- "title": (max 35 characters, include an appropriate emoji, catchy)
-- "message": (max 120 characters, persuasive and clear)
+- "title": (max 45 characters, include an appropriate emoji, catchy)
+- "message": (max 150 characters, persuasive and clear)
 Never include markdown formatting blocks. Just the raw JSON.`;
 
             const response = await fetch(
@@ -142,94 +334,255 @@ Never include markdown formatting blocks. Just the raw JSON.`;
             );
 
             const data = await response.json();
-            if (!response.ok) throw new Error(data.error?.message || "Failed to generate AI response.");
+            if (!response.ok) throw new Error(data.error?.message || 'Failed to generate AI response.');
 
             const textResponse = data.candidates[0].content.parts[0].text;
             const cleanedText = textResponse.replace(/```json/gi, '').replace(/```/g, '').trim();
             const jsonContent = JSON.parse(cleanedText);
 
-            setTitle(jsonContent.title || '');
-            setMessage(jsonContent.message || '');
-            toast.success("AI Content Generated! ✨", { id: loadingToast });
+            setTitle((jsonContent.title || '').slice(0, TITLE_MAX));
+            setMessage((jsonContent.message || '').slice(0, MESSAGE_MAX));
+            toast.success('AI Content Generated! ✨', { id: loadingToast });
         } catch (error) {
-            console.error("AI Generation Error:", error);
-            toast.error("AI failed: " + (error as Error).message, { id: loadingToast });
+            console.error('AI Generation Error:', error);
+            toast.error('AI failed: ' + (error as Error).message, { id: loadingToast });
         } finally {
             setIsGenerating(false);
         }
-    }, [target, title, message, aiTone]);
+    }, [target, category, title, message, aiTone]);
 
     // ─── Template Application ──────────────────────────────────────────
     const applyTemplate = (template: QuickTemplate) => {
-        setTitle(template.title);
-        setMessage(template.message);
+        setTitle(template.title.slice(0, TITLE_MAX));
+        setMessage(template.message.slice(0, MESSAGE_MAX));
         setType(template.type);
+        setCategory(template.category);
         setTarget(template.audience);
         toast.success(`"${template.name}" applied`);
     };
 
-    // ─── Send Notification ─────────────────────────────────────────────
+    // Reset idempotency key whenever message composition changes so distinct broadcasts always get a fresh key
+    useEffect(() => {
+        idempotencyKeyRef.current = null;
+        setSendError(null);
+    }, [title, message, type, category, target, deepLink, sendMode, scheduledFor, uploadedMedia?.imageUrl]);
+
+    const extractFunctionErrorMessage = useCallback(async (error: any, data: any, fallback: string) => {
+        if (data?.message) {
+            return data.error ? `${data.message} (${data.error})` : String(data.message);
+        }
+        if (data?.error && typeof data.error === 'string') {
+            return data.error;
+        }
+        try {
+            if (error?.context && typeof error.context.json === 'function') {
+                const body = await error.context.json();
+                if (body?.message) {
+                    return body.error ? `${body.message} (${body.error})` : String(body.message);
+                }
+                if (body?.error) {
+                    return String(body.error);
+                }
+            }
+        } catch {
+            // Ignore non-JSON error responses
+        }
+        return error?.message || fallback;
+    }, []);
+
+    // ─── Send / Schedule Broadcast ─────────────────────────────────────
     const handleSend = async () => {
+        if (isSending) return;
+        if (!canManage) { toast.error('Missing permission: notifications.manage'); return; }
         if (!title.trim() || !message.trim()) { toast.error('Please enter both title and message'); return; }
         if (title.length > TITLE_MAX) { toast.error(`Title must be ${TITLE_MAX} characters or less`); return; }
         if (message.length > MESSAGE_MAX) { toast.error(`Message must be ${MESSAGE_MAX} characters or less`); return; }
 
-        setShowConfirmModal(false);
-        setIsSending(true);
-        const loadingToast = toast.loading(`Broadcasting to ${audienceCount || 'users'}…`);
-
-        try {
-            let query = supabase.from('profiles').select('id, user_role');
-            if (target === 'drivers') query = query.eq('user_role', 'driver');
-            else if (target === 'passengers') query = query.eq('user_role', 'passenger');
-
-            const { data: users, error: fetchError } = await query;
-            if (fetchError) throw fetchError;
-
-            if (!users || users.length === 0) {
-                toast.error('No users found for the selected target', { id: loadingToast });
-                setIsSending(false);
+        if (sendMode === 'schedule') {
+            const parsed = new Date(scheduledFor);
+            if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now() + 60_000) {
+                toast.error('Please select a future schedule time at least 1 minute ahead.');
                 return;
             }
+        }
 
-            const notifications = users.map(user => ({
-                user_id: user.id,
-                title: title.trim(),
-                message: message.trim(),
-                type,
-                read: false,
-                created_at: new Date().toISOString()
-            }));
+        if (!idempotencyKeyRef.current) {
+            idempotencyKeyRef.current =
+                typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                    ? `bc_${crypto.randomUUID()}`
+                    : `bc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        }
 
-            const chunkSize = 500;
-            let successCount = 0;
-            for (let i = 0; i < notifications.length; i += chunkSize) {
-                const chunk = notifications.slice(i, i + chunkSize);
-                const { error: insertError } = await supabase.from('notifications').insert(chunk);
-                if (insertError) throw insertError;
-                successCount += chunk.length;
-                toast.loading(`Sent ${successCount}/${users.length}…`, { id: loadingToast });
+        setShowConfirmModal(false);
+        setSendError(null);
+        setIsSending(true);
+        const loadingToast = toast.loading(
+            sendMode === 'schedule'
+                ? 'Scheduling rich broadcast…'
+                : `Broadcasting to ${audienceCount || 'users'}…`
+        );
+
+        try {
+            const { data, error } = await supabase.functions.invoke('broadcast-notification', {
+                body: {
+                    action: sendMode === 'schedule' ? 'schedule' : 'send',
+                    idempotencyKey: idempotencyKeyRef.current,
+                    title: title.trim(),
+                    message: message.trim(),
+                    type,
+                    category,
+                    targetAudience: target,
+                    imageUrl: uploadedMedia?.imageUrl || null,
+                    imagePath: uploadedMedia?.imagePath || null,
+                    deepLink: deepLink || 'notifications',
+                    scheduledFor: sendMode === 'schedule' ? new Date(scheduledFor).toISOString() : null,
+                },
+            });
+
+            if (error || !data?.success) {
+                const msg = await extractFunctionErrorMessage(error, data, 'Broadcast dispatch failed');
+                throw new Error(msg);
             }
 
-            setLastSentCount(users.length);
-            toast.success(
-                <div className="flex items-center gap-2">
-                    <CheckCheck className="w-5 h-5" />
-                    <span>Successfully sent to {users.length} users!</span>
-                </div>,
-                { id: loadingToast, duration: 4000 }
-            );
+            if (sendMode === 'schedule') {
+                toast.success('Broadcast scheduled successfully!', { id: loadingToast, duration: 4000 });
+            } else {
+                const telemetry = {
+                    status: data.status || 'sent',
+                    totalRecipients: Number(data.totalRecipients ?? audienceCount ?? 0),
+                    totalTokens: Number(data.totalTokens ?? 0),
+                    deliveredCount: Number(data.deliveredCount ?? 0),
+                    failedCount: Number(data.failedCount ?? 0),
+                    purgedCount: Number(data.purgedCount ?? 0),
+                };
+                setLastBroadcastTelemetry(telemetry);
+                setLastSentCount(telemetry.totalRecipients);
+                toast.success(
+                    <div className="flex items-center gap-2">
+                        <CheckCheck className="w-5 h-5" />
+                        <span>
+                            {telemetry.totalRecipients} recipients • {telemetry.deliveredCount} FCM sent
+                            {telemetry.failedCount > 0 ? ` • ${telemetry.failedCount} failed` : ''}
+                        </span>
+                    </div>,
+                    { id: loadingToast, duration: 5000 }
+                );
+            }
 
-            if (!keepAfterSend) { setTitle(''); setMessage(''); }
+            idempotencyKeyRef.current = null;
+            await fetchBroadcastHistory();
+
+            if (!keepAfterSend) {
+                setTitle('');
+                setMessage('');
+                setUploadedMedia(null);
+                setUploadProgress(0);
+                setSendMode('now');
+                setScheduledFor('');
+            }
         } catch (error) {
-            console.error('Error sending push notification:', error);
-            toast.error('Failed: ' + (error as Error).message, { id: loadingToast });
+            const errMsg = (error as Error).message || 'Failed to send broadcast';
+            console.error('Error sending push notification:', errMsg);
+            setSendError(errMsg);
+            toast.error(errMsg, { id: loadingToast, duration: 6000 });
         } finally {
             setIsSending(false);
         }
     };
 
-    // ─── Character Progress Bar ────────────────────────────────────────
+    const handleSendScheduledNow = async (broadcastId: string) => {
+        if (!canManage) return;
+        setProcessingActionId(broadcastId);
+        const tid = toast.loading('Dispatching scheduled broadcast…');
+        try {
+            const { data, error } = await supabase.functions.invoke('broadcast-notification', {
+                body: { action: 'send', broadcastId },
+            });
+            if (error || !data?.success) {
+                const msg = await extractFunctionErrorMessage(error, data, 'Dispatch failed');
+                throw new Error(msg);
+            }
+            toast.success(`Dispatched (${data.deliveredCount ?? 0} FCM delivered)`, { id: tid });
+            await fetchBroadcastHistory();
+        } catch (err: any) {
+            toast.error(err?.message || 'Failed to send scheduled broadcast', { id: tid });
+        } finally {
+            setProcessingActionId(null);
+        }
+    };
+
+    const handleCancelScheduled = async (broadcastId: string) => {
+        if (!canManage) return;
+        setProcessingActionId(broadcastId);
+        const tid = toast.loading('Cancelling scheduled broadcast…');
+        try {
+            const { data, error } = await supabase.functions.invoke('broadcast-notification', {
+                body: { action: 'cancel', broadcastId },
+            });
+            if (error || !data?.success) {
+                const msg = await extractFunctionErrorMessage(error, data, 'Cancel failed');
+                throw new Error(msg);
+            }
+            toast.success(data.mediaCleaned ? 'Cancelled & unused media cleaned up' : 'Broadcast cancelled', { id: tid });
+            await fetchBroadcastHistory();
+        } catch (err: any) {
+            toast.error(err?.message || 'Failed to cancel broadcast', { id: tid });
+        } finally {
+            setProcessingActionId(null);
+        }
+    };
+
+    const handleProcessDueScheduled = async () => {
+        if (!canManage) return;
+        setHistoryLoading(true);
+        const tid = toast.loading('Checking due scheduled broadcasts…');
+        try {
+            const { data, error } = await supabase.functions.invoke('broadcast-notification', {
+                body: { action: 'process_scheduled' },
+            });
+            if (error || !data?.success) {
+                const msg = await extractFunctionErrorMessage(error, data, 'Check failed');
+                throw new Error(msg);
+            }
+            toast.success(
+                data.processedCount > 0
+                    ? `Dispatched ${data.processedCount} due broadcast(s)`
+                    : 'No overdue scheduled broadcasts found',
+                { id: tid }
+            );
+            await fetchBroadcastHistory();
+        } catch (err: any) {
+            toast.error(err?.message || 'Failed processing due broadcasts', { id: tid });
+        } finally {
+            setHistoryLoading(false);
+        }
+    };
+
+    // ─── Derived Analytics ─────────────────────────────────────────────
+    const analytics = useMemo(() => {
+        const total = history.length;
+        const scheduled = history.filter((h) => h.status === 'scheduled').length;
+        const delivered = history.reduce((acc, h) => acc + (h.delivered_count || 0), 0);
+        const withImages = history.filter((h) => Boolean(h.image_url)).length;
+        return { total, scheduled, delivered, withImages };
+    }, [history]);
+
+    const filteredHistory = useMemo(() => {
+        return history.filter((item) => {
+            if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+            if (historySearch.trim()) {
+                const q = historySearch.toLowerCase();
+                return (
+                    item.title.toLowerCase().includes(q) ||
+                    item.message.toLowerCase().includes(q) ||
+                    item.target_audience.toLowerCase().includes(q) ||
+                    item.category.toLowerCase().includes(q)
+                );
+            }
+            return true;
+        });
+    }, [history, statusFilter, historySearch]);
+
     const ProgressBar = ({ current, max }: { current: number; max: number }) => {
         const pct = Math.min((current / max) * 100, 100);
         const isOver = current > max;
@@ -250,316 +603,778 @@ Never include markdown formatting blocks. Just the raw JSON.`;
         );
     };
 
+    const previewCategoryBadge = CATEGORY_OPTIONS.find((c) => c.id === category);
+
     // ─── Render ────────────────────────────────────────────────────────
     return (
         <PageLayout color="amber">
-            <div className="flex flex-col h-full bg-transparent overflow-hidden">
-                <div className="max-w-[1400px] w-full mx-auto px-4 sm:px-6 flex flex-col h-full">
+            <div className="flex flex-col h-full bg-transparent overflow-y-auto pb-6">
+                <div className="max-w-[1400px] w-full mx-auto px-4 sm:px-6 flex flex-col gap-3">
 
                     {/* ── Header Row ───────────────────────────────────── */}
-                    <div className="flex items-center justify-between gap-4 mb-3 shrink-0">
+                    <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
                         <div className="flex items-center gap-3">
                             <div className="p-2 bg-gradient-to-br from-amber-400 to-orange-500 rounded-xl shadow-lg shadow-amber-200/40">
                                 <Bell className="w-6 h-6 text-white" />
                             </div>
                             <div>
                                 <h1 className="text-xl font-black text-gray-900 tracking-tight">Broadcast Console</h1>
-                                <p className="text-xs text-gray-500 font-medium">Craft & dispatch real-time push notifications</p>
+                                <p className="text-xs text-gray-500 font-medium">Craft, enrich with images & track real-time push notifications</p>
                             </div>
                         </div>
-                        <button
-                            onClick={() => { setTitle(''); setMessage(''); setType('info'); setTarget('all'); toast.success("Form reset"); }}
-                            className="px-3.5 py-2 rounded-xl bg-white hover:bg-gray-50 text-gray-600 text-sm font-semibold transition-all flex items-center gap-1.5 border border-gray-200 shadow-sm"
-                        >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Reset
-                        </button>
-                    </div>
 
-                    {/* ── Quick Templates ───────────────────────────────── */}
-                    <div className="flex items-center gap-2 mb-3 shrink-0 overflow-x-auto pb-1">
-                        <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                        {QUICK_TEMPLATES.map(t => (
-                            <motion.button
-                                key={t.id}
-                                whileHover={{ scale: 1.03 }}
-                                whileTap={{ scale: 0.97 }}
-                                onClick={() => applyTemplate(t)}
-                                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-white hover:bg-amber-50 rounded-lg text-xs font-semibold text-gray-600 hover:text-amber-700 transition-all border border-gray-200 hover:border-amber-300 whitespace-nowrap shadow-sm"
-                            >
-                                {t.icon}
-                                {t.name}
-                            </motion.button>
-                        ))}
-                    </div>
-
-                    {/* ── Main Grid ─────────────────────────────────────── */}
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 flex-1 min-h-0">
-
-                        {/* ── Left: Form ──────────────────────────────── */}
-                        <div className="col-span-1 lg:col-span-7 flex flex-col min-h-0">
-                            <div className="bg-white rounded-2xl border border-gray-100 shadow-lg flex-1 flex flex-col overflow-hidden">
-                                <form
-                                    onSubmit={(e) => { e.preventDefault(); if (isFormValid) setShowConfirmModal(true); }}
-                                    className="flex flex-col flex-1 p-4 md:p-5 gap-4"
+                        <div className="flex items-center gap-2">
+                            {/* Tab Switcher */}
+                            <div className="flex bg-white p-1 rounded-xl border border-gray-200 shadow-sm">
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('compose')}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${
+                                        activeTab === 'compose'
+                                            ? 'bg-amber-500 text-white shadow-sm'
+                                            : 'text-gray-600 hover:bg-gray-50'
+                                    }`}
                                 >
-                                    {/* Audience + AI row — side by side */}
-                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                        {/* Audience */}
-                                        <div>
-                                            <label className="block text-xs font-bold text-gray-700 mb-2 uppercase tracking-wider">Target Audience</label>
-                                            <div className="flex gap-2">
-                                                {AUDIENCE_OPTIONS.map(opt => (
-                                                    <button
-                                                        key={opt.id}
-                                                        type="button"
-                                                        onClick={() => setTarget(opt.id)}
-                                                        className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-bold transition-all duration-200 ${
-                                                            target === opt.id
-                                                                ? 'bg-amber-50 text-amber-700 ring-2 ring-amber-300 shadow-sm'
-                                                                : 'bg-gray-50 text-gray-500 hover:bg-gray-100 hover:text-gray-700'
+                                    <Send className="w-3.5 h-3.5" />
+                                    Composer
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTab('history')}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${
+                                        activeTab === 'history'
+                                            ? 'bg-amber-500 text-white shadow-sm'
+                                            : 'text-gray-600 hover:bg-gray-50'
+                                    }`}
+                                >
+                                    <History className="w-3.5 h-3.5" />
+                                    History ({history.length})
+                                </button>
+                            </div>
+
+                            {activeTab === 'compose' && canManage && (
+                                <button
+                                    type="button"
+                                    onClick={handleResetForm}
+                                    className="px-3 py-2 rounded-xl bg-white hover:bg-gray-50 text-gray-600 text-xs font-semibold transition-all flex items-center gap-1.5 border border-gray-200 shadow-sm"
+                                >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    Reset
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
+                    {!canManage && (
+                        <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2">
+                            <Shield className="w-4 h-4 shrink-0" />
+                            You have read-only access to Notification Broadcasts (`notifications.view`). Contact a Super Admin for `notifications.manage` access to dispatch messages.
+                        </div>
+                    )}
+
+                    {sendError && (
+                        <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 min-w-0">
+                                <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                                <span className="truncate">{sendError}</span>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={handleSend}
+                                disabled={isSending || !isFormValid}
+                                className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold shrink-0 disabled:opacity-50"
+                            >
+                                Retry
+                            </button>
+                        </div>
+                    )}
+
+                    {lastBroadcastTelemetry && activeTab === 'compose' && !sendError && (
+                        <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 px-4 py-2.5 rounded-xl text-xs flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 font-bold">
+                                <CheckCheck className="w-4 h-4 text-emerald-600" />
+                                <span>Last Broadcast ({lastBroadcastTelemetry.status.toUpperCase()}):</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold">
+                                <span>Recipients: <strong>{lastBroadcastTelemetry.totalRecipients}</strong></span>
+                                <span>Tokens: <strong>{lastBroadcastTelemetry.totalTokens}</strong></span>
+                                <span className="text-emerald-700">Delivered: <strong>{lastBroadcastTelemetry.deliveredCount}</strong></span>
+                                <span className={lastBroadcastTelemetry.failedCount > 0 ? 'text-red-600' : ''}>Failed: <strong>{lastBroadcastTelemetry.failedCount}</strong></span>
+                                {lastBroadcastTelemetry.purgedCount > 0 && (
+                                    <span className="text-amber-700">Stale Tokens Cleaned: <strong>{lastBroadcastTelemetry.purgedCount}</strong></span>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {activeTab === 'compose' ? (
+                        <>
+                            {/* ── Quick Templates ──────────────────────── */}
+                            <div className="flex items-center gap-2 shrink-0 overflow-x-auto pb-1">
+                                <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                {QUICK_TEMPLATES.map(t => (
+                                    <motion.button
+                                        key={t.id}
+                                        type="button"
+                                        whileHover={{ scale: 1.03 }}
+                                        whileTap={{ scale: 0.97 }}
+                                        onClick={() => applyTemplate(t)}
+                                        className="flex items-center gap-1.5 px-2.5 py-1.5 bg-white hover:bg-amber-50 rounded-lg text-xs font-semibold text-gray-600 hover:text-amber-700 transition-all border border-gray-200 hover:border-amber-300 whitespace-nowrap shadow-sm"
+                                    >
+                                        {t.icon}
+                                        {t.name}
+                                    </motion.button>
+                                ))}
+                            </div>
+
+                            {/* ── Main Grid ────────────────────────────── */}
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+
+                                {/* ── Left: Composer Form ──────────────── */}
+                                <div className="col-span-1 lg:col-span-7 flex flex-col">
+                                    <div className="bg-white rounded-2xl border border-gray-100 shadow-lg overflow-hidden">
+                                        <form
+                                            onSubmit={(e) => { e.preventDefault(); if (isFormValid) setShowConfirmModal(true); }}
+                                            className="flex flex-col p-4 md:p-5 gap-4"
+                                        >
+                                            {/* Audience + AI Row */}
+                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                                <div>
+                                                    <label className="block text-xs font-bold text-gray-700 mb-2 uppercase tracking-wider">Target Audience</label>
+                                                    <div className="flex gap-2">
+                                                        {AUDIENCE_OPTIONS.map(opt => (
+                                                            <button
+                                                                key={opt.id}
+                                                                type="button"
+                                                                onClick={() => setTarget(opt.id)}
+                                                                className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-bold transition-all duration-200 ${
+                                                                    target === opt.id
+                                                                        ? 'bg-amber-50 text-amber-700 ring-2 ring-amber-300 shadow-sm'
+                                                                        : 'bg-gray-50 text-gray-500 hover:bg-gray-100 hover:text-gray-700'
+                                                                }`}
+                                                            >
+                                                                {target === opt.id && <Check className="w-3 h-3" />}
+                                                                {opt.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                    <div className="flex items-center justify-between mt-1.5 px-0.5">
+                                                        <span className="text-[10px] text-gray-400 flex items-center gap-1">
+                                                            <Users size={10} />
+                                                            {isLoadingCount ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : `${audienceCount?.toLocaleString() ?? 0} recipients`}
+                                                        </span>
+                                                        {lastSentCount !== null && (
+                                                            <span className="text-[10px] text-emerald-500 flex items-center gap-0.5 font-semibold">
+                                                                <CheckCheck size={10} /> Last: {lastSentCount}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+
+                                                <div>
+                                                    <label className="block text-xs font-bold text-gray-700 mb-2 uppercase tracking-wider">AI Assistant</label>
+                                                    <div className="flex gap-2">
+                                                        <select
+                                                            value={aiTone}
+                                                            onChange={(e) => setAiTone(e.target.value as AITone)}
+                                                            className="text-xs border border-gray-200 rounded-xl px-2.5 py-2 bg-gray-50 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 outline-none flex-1 font-semibold text-gray-600"
+                                                        >
+                                                            {TONE_OPTIONS.map(t => (
+                                                                <option key={t.value} value={t.value}>{t.label}</option>
+                                                            ))}
+                                                        </select>
+                                                        <motion.button
+                                                            type="button"
+                                                            whileHover={{ scale: 1.03 }}
+                                                            whileTap={{ scale: 0.97 }}
+                                                            onClick={generateContent}
+                                                            disabled={isGenerating}
+                                                            className="bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white px-3.5 py-2 rounded-xl font-bold flex items-center gap-1.5 transition-all disabled:opacity-50 shadow-md shadow-violet-200/50 text-xs"
+                                                        >
+                                                            {isGenerating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                                                            Generate
+                                                        </motion.button>
+                                                    </div>
+                                                    <p className="text-[10px] text-gray-400 mt-1.5 px-0.5">
+                                                        AI drafts copy tailored to {target} & {category}
+                                                    </p>
+                                                </div>
+                                            </div>
+
+                                            {/* Category + Destination Row */}
+                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                                <div>
+                                                    <label className="text-xs font-bold text-gray-700 mb-1.5 flex items-center gap-1.5 uppercase tracking-wider">
+                                                        <Tag className="w-3.5 h-3.5 text-amber-500" />
+                                                        Notification Category
+                                                    </label>
+                                                    <div className="flex gap-1.5">
+                                                        {CATEGORY_OPTIONS.map(cat => (
+                                                            <button
+                                                                key={cat.id}
+                                                                type="button"
+                                                                onClick={() => setCategory(cat.id)}
+                                                                className={`flex-1 py-2 px-2 rounded-xl text-[11px] font-bold transition-all ${
+                                                                    category === cat.id
+                                                                        ? 'bg-gray-900 text-amber-400 shadow-sm'
+                                                                        : 'bg-gray-50 text-gray-600 hover:bg-gray-100'
+                                                                }`}
+                                                            >
+                                                                {cat.label.split(' ')[0]}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                </div>
+
+                                                <div>
+                                                    <label className="text-xs font-bold text-gray-700 mb-1.5 flex items-center gap-1.5 uppercase tracking-wider">
+                                                        <Link2 className="w-3.5 h-3.5 text-amber-500" />
+                                                        Tap Destination
+                                                    </label>
+                                                    <select
+                                                        value={deepLink}
+                                                        onChange={(e) => setDeepLink(e.target.value)}
+                                                        className="w-full text-xs border border-gray-200 rounded-xl px-3 py-2 bg-gray-50 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 outline-none font-semibold text-gray-700"
+                                                    >
+                                                        {DEEP_LINK_OPTIONS.map(opt => (
+                                                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                            </div>
+
+                                            <hr className="border-gray-100" />
+
+                                            {/* Title */}
+                                            <div>
+                                                <div className="flex justify-between items-center mb-1.5">
+                                                    <label className="text-xs font-bold text-gray-700">Notification Title</label>
+                                                    <ProgressBar current={title.length} max={TITLE_MAX} />
+                                                </div>
+                                                <input
+                                                    type="text"
+                                                    value={title}
+                                                    maxLength={65}
+                                                    onChange={(e) => setTitle(e.target.value)}
+                                                    placeholder="e.g., Weekend Promo! 🎉"
+                                                    className={`w-full bg-gray-50 border text-gray-900 text-sm rounded-xl focus:ring-2 focus:ring-amber-400/30 focus:border-amber-400 focus:bg-white px-3.5 py-2.5 transition-all font-medium placeholder-gray-400 outline-none ${
+                                                        !isTitleValid ? 'border-red-300 bg-red-50/50' : 'border-gray-200'
+                                                    }`}
+                                                />
+                                            </div>
+
+                                            {/* Message */}
+                                            <div>
+                                                <div className="flex justify-between items-center mb-1.5">
+                                                    <label className="text-xs font-bold text-gray-700">Message Body</label>
+                                                    <ProgressBar current={message.length} max={MESSAGE_MAX} />
+                                                </div>
+                                                <textarea
+                                                    value={message}
+                                                    maxLength={220}
+                                                    onChange={(e) => setMessage(e.target.value)}
+                                                    placeholder="Type your compelling message here…"
+                                                    rows={3}
+                                                    className={`w-full bg-gray-50 border text-gray-900 text-sm rounded-xl focus:ring-2 focus:ring-amber-400/30 focus:border-amber-400 focus:bg-white px-3.5 py-2.5 transition-all font-medium placeholder-gray-400 resize-none outline-none ${
+                                                        !isMessageValid ? 'border-red-300 bg-red-50/50' : 'border-gray-200'
+                                                    }`}
+                                                />
+                                            </div>
+
+                                            {/* Image Attachment Uploader */}
+                                            <div>
+                                                <div className="flex items-center justify-between mb-1.5">
+                                                    <label className="text-xs font-bold text-gray-700 flex items-center gap-1.5">
+                                                        <ImagePlus className="w-3.5 h-3.5 text-amber-500" />
+                                                        Rich Notification Image <span className="text-[10px] font-medium text-gray-400">(Optional • JPG, PNG, WebP)</span>
+                                                    </label>
+                                                    {uploadedMedia && (
+                                                        <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full">
+                                                            {uploadedMedia.width}×{uploadedMedia.height} • {formatBytes(uploadedMedia.optimizedSize)}
+                                                        </span>
+                                                    )}
+                                                </div>
+
+                                                <input
+                                                    ref={fileInputRef}
+                                                    type="file"
+                                                    accept="image/jpeg,image/png,image/webp"
+                                                    className="hidden"
+                                                    onChange={(e) => handleImageSelection(e.target.files?.[0])}
+                                                />
+
+                                                {uploadedMedia ? (
+                                                    <div className="relative rounded-xl border border-amber-200 bg-amber-50/30 p-2.5 flex items-center gap-3">
+                                                        <img
+                                                            src={uploadedMedia.imageUrl}
+                                                            alt="Uploaded notification banner"
+                                                            className="w-24 h-16 object-cover rounded-lg border border-gray-200 shrink-0 bg-white"
+                                                        />
+                                                        <div className="flex-1 min-w-0">
+                                                            <p className="text-xs font-bold text-gray-800 truncate">Rich Media Ready</p>
+                                                            <p className="text-[11px] text-gray-500">
+                                                                Optimized from {formatBytes(uploadedMedia.originalSize)} to {formatBytes(uploadedMedia.optimizedSize)}
+                                                            </p>
+                                                            <div className="flex items-center gap-2 mt-2">
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={!canManage || isUploadingImage}
+                                                                    onClick={() => fileInputRef.current?.click()}
+                                                                    className="px-2.5 py-1 rounded-lg bg-white border border-gray-200 hover:bg-gray-50 text-[11px] font-bold text-gray-700"
+                                                                >
+                                                                    Replace
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={!canManage || isUploadingImage}
+                                                                    onClick={handleRemoveImage}
+                                                                    className="px-2.5 py-1 rounded-lg bg-red-50 border border-red-200 hover:bg-red-100 text-[11px] font-bold text-red-600 flex items-center gap-1"
+                                                                >
+                                                                    <X className="w-3 h-3" /> Remove
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                ) : (
+                                                    <div
+                                                        role="button"
+                                                        tabIndex={0}
+                                                        onClick={() => canManage && !isUploadingImage && fileInputRef.current?.click()}
+                                                        onKeyDown={(e) => {
+                                                            if ((e.key === 'Enter' || e.key === ' ') && canManage && !isUploadingImage) {
+                                                                e.preventDefault();
+                                                                fileInputRef.current?.click();
+                                                            }
+                                                        }}
+                                                        onDragOver={(e) => { e.preventDefault(); if (canManage) setIsDraggingImage(true); }}
+                                                        onDragLeave={() => setIsDraggingImage(false)}
+                                                        onDrop={(e) => {
+                                                            e.preventDefault();
+                                                            setIsDraggingImage(false);
+                                                            handleImageSelection(e.dataTransfer.files?.[0]);
+                                                        }}
+                                                        className={`border-2 border-dashed rounded-xl p-3.5 transition-all text-center cursor-pointer ${
+                                                            isDraggingImage
+                                                                ? 'border-amber-500 bg-amber-50'
+                                                                : 'border-gray-200 bg-gray-50/70 hover:border-amber-400 hover:bg-amber-50/40'
                                                         }`}
                                                     >
-                                                        {target === opt.id && <Check className="w-3 h-3" />}
-                                                        {opt.label}
-                                                    </button>
-                                                ))}
-                                            </div>
-                                            <div className="flex items-center justify-between mt-1.5 px-0.5">
-                                                <span className="text-[10px] text-gray-400 flex items-center gap-1">
-                                                    <Users size={10} />
-                                                    {isLoadingCount ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : `${audienceCount?.toLocaleString() ?? 0} recipients`}
-                                                </span>
-                                                {lastSentCount && (
-                                                    <span className="text-[10px] text-emerald-500 flex items-center gap-0.5 font-semibold">
-                                                        <CheckCheck size={10} /> Last: {lastSentCount}
-                                                    </span>
+                                                        {isUploadingImage ? (
+                                                            <div className="flex flex-col items-center gap-2 py-1">
+                                                                <div className="flex items-center gap-2 text-xs font-bold text-amber-700">
+                                                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                                                    Optimizing & uploading ({uploadProgress}%)…
+                                                                </div>
+                                                                <div className="w-48 h-1.5 bg-gray-200 rounded-full overflow-hidden">
+                                                                    <div
+                                                                        className="h-full bg-amber-500 transition-all duration-200"
+                                                                        style={{ width: `${uploadProgress}%` }}
+                                                                    />
+                                                                </div>
+                                                            </div>
+                                                        ) : (
+                                                            <div className="flex items-center justify-center gap-3 text-left">
+                                                                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
+                                                                    <UploadCloud className="w-5 h-5" />
+                                                                </div>
+                                                                <div>
+                                                                    <p className="text-xs font-bold text-gray-700">Click or drop an image to attach a banner</p>
+                                                                    <p className="text-[10px] text-gray-400">Supports JPG, PNG, WebP • Auto-compressed for fast delivery (16:9 recommended)</p>
+                                                                </div>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                )}
+
+                                                {imageError && (
+                                                    <p className="mt-1.5 text-[11px] font-semibold text-red-600 flex items-center gap-1">
+                                                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                                        {imageError}
+                                                    </p>
                                                 )}
                                             </div>
-                                        </div>
 
-                                        {/* AI Controls */}
-                                        <div>
-                                            <label className="block text-xs font-bold text-gray-700 mb-2 uppercase tracking-wider">AI Assistant</label>
-                                            <div className="flex gap-2">
-                                                <select
-                                                    value={aiTone}
-                                                    onChange={(e) => setAiTone(e.target.value as AITone)}
-                                                    className="text-xs border border-gray-200 rounded-xl px-2.5 py-2 bg-gray-50 focus:ring-2 focus:ring-amber-400 focus:border-amber-400 outline-none flex-1 font-semibold text-gray-600"
-                                                >
-                                                    {TONE_OPTIONS.map(t => (
-                                                        <option key={t.value} value={t.value}>{t.label}</option>
-                                                    ))}
-                                                </select>
-                                                <motion.button
-                                                    type="button"
-                                                    whileHover={{ scale: 1.03 }}
-                                                    whileTap={{ scale: 0.97 }}
-                                                    onClick={generateContent}
-                                                    disabled={isGenerating}
-                                                    className="bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white px-3.5 py-2 rounded-xl font-bold flex items-center gap-1.5 transition-all disabled:opacity-50 shadow-md shadow-violet-200/50 text-xs"
-                                                >
-                                                    {isGenerating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                                                    Generate
-                                                </motion.button>
+                                            {/* Send Mode: Now vs Schedule */}
+                                            <div className="flex flex-wrap items-center justify-between gap-3 bg-gray-50 p-3 rounded-xl border border-gray-100">
+                                                <div className="flex items-center gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSendMode('now')}
+                                                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                                                            sendMode === 'now'
+                                                                ? 'bg-white text-gray-900 shadow-sm ring-1 ring-gray-200'
+                                                                : 'text-gray-500 hover:text-gray-700'
+                                                        }`}
+                                                    >
+                                                        Send Immediately
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSendMode('schedule')}
+                                                        className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-all ${
+                                                            sendMode === 'schedule'
+                                                                ? 'bg-white text-indigo-700 shadow-sm ring-1 ring-indigo-200'
+                                                                : 'text-gray-500 hover:text-gray-700'
+                                                        }`}
+                                                    >
+                                                        <Calendar className="w-3.5 h-3.5" />
+                                                        Schedule
+                                                    </button>
+                                                </div>
+
+                                                {sendMode === 'schedule' && (
+                                                    <input
+                                                        type="datetime-local"
+                                                        value={scheduledFor}
+                                                        onChange={(e) => setScheduledFor(e.target.value)}
+                                                        className="text-xs border border-gray-200 rounded-lg px-2.5 py-1.5 bg-white font-semibold text-gray-700 outline-none focus:ring-2 focus:ring-indigo-400"
+                                                    />
+                                                )}
                                             </div>
-                                            <p className="text-[10px] text-gray-400 mt-1.5 px-0.5">
-                                                AI will auto-fill title & message based on tone
-                                            </p>
-                                        </div>
+
+                                            {/* Bottom Bar: Type + Submit */}
+                                            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                                                <div className="flex gap-1 bg-gray-50 p-1 rounded-xl border border-gray-100">
+                                                    {(['info', 'success', 'alert'] as const).map(s => {
+                                                        const cfg = TYPE_CONFIG[s];
+                                                        return (
+                                                            <label
+                                                                key={s}
+                                                                className={`flex items-center gap-1.5 cursor-pointer px-3 py-1.5 rounded-lg transition-all duration-200 text-xs font-bold capitalize ${
+                                                                    type === s
+                                                                        ? `${cfg.activeBg} ${cfg.color} ring-1 ${cfg.ring}`
+                                                                        : 'text-gray-500 hover:bg-white'
+                                                                }`}
+                                                            >
+                                                                <input type="radio" checked={type === s} onChange={() => setType(s)} className="sr-only" />
+                                                                <cfg.icon size={13} />
+                                                                {s}
+                                                            </label>
+                                                        );
+                                                    })}
+                                                </div>
+
+                                                <div className="flex items-center gap-3">
+                                                    <label className="hidden sm:flex items-center gap-1.5 text-xs text-gray-500 cursor-pointer select-none">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={keepAfterSend}
+                                                            onChange={(e) => setKeepAfterSend(e.target.checked)}
+                                                            className="rounded border-gray-300 text-amber-500 focus:ring-amber-500 w-3.5 h-3.5"
+                                                        />
+                                                        Keep after send
+                                                    </label>
+
+                                                    <motion.button
+                                                        type="submit"
+                                                        disabled={isSending || !isFormValid}
+                                                        whileHover={isFormValid ? { scale: 1.02 } : {}}
+                                                        whileTap={isFormValid ? { scale: 0.97 } : {}}
+                                                        className={`font-bold py-2.5 px-6 rounded-xl transition-all flex items-center gap-2 text-sm shadow-md ${
+                                                            isFormValid
+                                                                ? 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white shadow-amber-200/50'
+                                                                : 'bg-gray-100 text-gray-400 shadow-none cursor-not-allowed'
+                                                        }`}
+                                                    >
+                                                        {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : sendMode === 'schedule' ? <Calendar size={15} /> : <Send size={15} />}
+                                                        {isSending ? 'Dispatching…' : sendMode === 'schedule' ? 'Schedule' : 'Broadcast'}
+                                                    </motion.button>
+                                                </div>
+                                            </div>
+                                        </form>
                                     </div>
+                                </div>
 
-                                    <hr className="border-gray-100" />
-
-                                    {/* Title */}
-                                    <div>
-                                        <div className="flex justify-between items-center mb-1.5">
-                                            <label className="text-xs font-bold text-gray-700">Notification Title</label>
-                                            <ProgressBar current={title.length} max={TITLE_MAX} />
+                                {/* ── Right: Rich Phone Preview ────────── */}
+                                <div className="col-span-1 lg:col-span-5 hidden lg:flex justify-center items-start">
+                                    <div className="w-[300px] bg-gradient-to-br from-gray-900 via-gray-850 to-gray-800 rounded-[34px] border-[3px] border-gray-700 shadow-2xl shadow-black/20 relative overflow-hidden flex flex-col items-center min-h-[560px]">
+                                        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[90px] h-[28px] bg-black rounded-b-2xl z-20 flex justify-center items-end pb-1">
+                                            <div className="w-8 h-[4px] bg-gray-700 rounded-full" />
                                         </div>
+
+                                        <div className="absolute inset-0 bg-gradient-to-b from-indigo-900/15 via-transparent to-amber-900/10" />
+
+                                        <div className="w-full px-5 pt-2 pb-0.5 flex justify-between items-center z-10 text-[10px] font-bold text-white/70">
+                                            <span>9:41</span>
+                                            <div className="flex gap-1 items-center">
+                                                <div className="w-3 h-2 bg-white/50 rounded-[1px]" />
+                                                <div className="w-3.5 h-2 bg-white/50 rounded-[1px]" />
+                                            </div>
+                                        </div>
+
+                                        <div className="w-full px-4 pt-1 pb-2 z-10 flex justify-between items-center">
+                                            <div className="flex items-center gap-1.5">
+                                                <div className="w-6 h-6 bg-amber-500 rounded-lg flex items-center justify-center shadow-lg shadow-amber-500/30">
+                                                    <Bell className="w-3 h-3 text-white" />
+                                                </div>
+                                                <XpoolBrand variant="compact" surface="dark" iconSize={14} />
+                                            </div>
+                                            <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-amber-300">
+                                                {uploadedMedia ? 'Rich Push' : 'Text Push'}
+                                            </span>
+                                        </div>
+
+                                        <div className="flex-1 w-full z-10 px-3 py-2 flex flex-col gap-3 overflow-y-auto">
+                                            <h3 className="text-[9px] font-black text-center text-white/30 uppercase tracking-[0.2em]">Android BigPicture Preview</h3>
+
+                                            <AnimatePresence mode="wait">
+                                                {(title || message || uploadedMedia) ? (
+                                                    <motion.div
+                                                        key="preview"
+                                                        initial={{ y: -15, opacity: 0, scale: 0.95 }}
+                                                        animate={{ y: 0, opacity: 1, scale: 1 }}
+                                                        exit={{ y: 15, opacity: 0 }}
+                                                        transition={{ type: 'spring', stiffness: 300, damping: 25 }}
+                                                        className={`${currentTypeConfig.bg} backdrop-blur-xl p-3 rounded-2xl shadow-xl border border-white/20`}
+                                                    >
+                                                        <div className="flex items-center justify-between mb-2">
+                                                            <div className="flex items-center gap-1.5">
+                                                                <div className={`w-5 h-5 ${currentTypeConfig.bg} rounded-md flex items-center justify-center`}>
+                                                                    <currentTypeConfig.icon className={`w-3 h-3 ${currentTypeConfig.color}`} />
+                                                                </div>
+                                                                <XpoolBrand variant="compact" iconSize={12} />
+                                                                <span className="text-[8px] text-gray-400">• Now</span>
+                                                            </div>
+                                                            <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded-full ${previewCategoryBadge?.badge || 'bg-gray-100 text-gray-600'}`}>
+                                                                {category}
+                                                            </span>
+                                                        </div>
+
+                                                        {title && (
+                                                            <h4 className="text-[13px] font-bold text-gray-900 leading-snug mb-1 break-words">{title}</h4>
+                                                        )}
+                                                        {message && (
+                                                            <p className="text-[11px] text-gray-600 leading-[1.4] break-words font-medium">{message}</p>
+                                                        )}
+
+                                                        {uploadedMedia && (
+                                                            <div className="mt-2.5 rounded-xl overflow-hidden border border-black/10 bg-black/5">
+                                                                <img
+                                                                    src={uploadedMedia.imageUrl}
+                                                                    alt="Expanded notification preview"
+                                                                    className="w-full h-32 object-cover"
+                                                                />
+                                                            </div>
+                                                        )}
+
+                                                        <div className="mt-2 pt-1.5 border-t border-gray-200/40 flex justify-between items-center">
+                                                            <span className="text-[8px] font-bold text-gray-400 uppercase">
+                                                                {target === 'all' ? 'All Users' : target === 'drivers' ? 'Drivers' : 'Passengers'}
+                                                            </span>
+                                                            <span className="text-[8px] text-gray-400 font-medium">
+                                                                {sendMode === 'schedule' && scheduledFor ? 'Scheduled' : 'Tap to open'}
+                                                            </span>
+                                                        </div>
+                                                    </motion.div>
+                                                ) : (
+                                                    <motion.div
+                                                        key="empty"
+                                                        initial={{ opacity: 0 }}
+                                                        animate={{ opacity: 1 }}
+                                                        className="bg-white/8 backdrop-blur-sm border border-white/15 p-5 rounded-2xl text-center"
+                                                    >
+                                                        <Smartphone className="w-8 h-8 text-white/30 mx-auto mb-2" />
+                                                        <p className="text-[11px] text-white/50 font-medium leading-relaxed">
+                                                            Start typing or attach an image to preview your rich push notification
+                                                        </p>
+                                                    </motion.div>
+                                                )}
+                                            </AnimatePresence>
+
+                                            <div className="mt-auto p-2.5 bg-white/5 rounded-xl border border-white/10">
+                                                <p className="text-[9px] text-white/40 font-medium text-center leading-relaxed">
+                                                    💡 Text-only & rich BigPicture pushes gracefully adapt across Android & Web
+                                                </p>
+                                            </div>
+                                        </div>
+
+                                        <div className="w-24 h-1 bg-white/25 rounded-full mb-1.5 mt-0.5 z-10" />
+                                    </div>
+                                </div>
+                            </div>
+                        </>
+                    ) : (
+                        /* ── Broadcast History & Delivery Analytics Tab ─── */
+                        <div className="flex flex-col gap-4">
+                            {/* Summary Metrics */}
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                                <div className="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                                    <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Total Broadcasts</p>
+                                    <p className="text-2xl font-black text-gray-900 mt-1">{analytics.total}</p>
+                                </div>
+                                <div className="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                                    <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Scheduled Queue</p>
+                                    <p className="text-2xl font-black text-indigo-600 mt-1">{analytics.scheduled}</p>
+                                </div>
+                                <div className="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                                    <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">FCM Delivered</p>
+                                    <p className="text-2xl font-black text-emerald-600 mt-1">{analytics.delivered.toLocaleString()}</p>
+                                </div>
+                                <div className="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                                    <p className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Rich Image Campaigns</p>
+                                    <p className="text-2xl font-black text-amber-600 mt-1">{analytics.withImages}</p>
+                                </div>
+                            </div>
+
+                            {/* History Table Card */}
+                            <div className="bg-white rounded-2xl border border-gray-100 shadow-lg overflow-hidden">
+                                <div className="p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
+                                    <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
                                         <input
                                             type="text"
-                                            value={title}
-                                            maxLength={45}
-                                            onChange={(e) => setTitle(e.target.value)}
-                                            placeholder="e.g., Weekend Promo! 🎉"
-                                            className={`w-full bg-gray-50 border text-gray-900 text-sm rounded-xl focus:ring-2 focus:ring-amber-400/30 focus:border-amber-400 focus:bg-white px-3.5 py-2.5 transition-all font-medium placeholder-gray-400 outline-none ${
-                                                !isTitleValid ? 'border-red-300 bg-red-50/50' : 'border-gray-200'
-                                            }`}
+                                            value={historySearch}
+                                            onChange={(e) => setHistorySearch(e.target.value)}
+                                            placeholder="Search broadcasts by title, audience or category…"
+                                            className="text-xs border border-gray-200 rounded-xl px-3 py-2 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-amber-400 outline-none w-full max-w-xs"
                                         />
+                                        <select
+                                            value={statusFilter}
+                                            onChange={(e) => setStatusFilter(e.target.value)}
+                                            className="text-xs border border-gray-200 rounded-xl px-2.5 py-2 bg-gray-50 font-semibold text-gray-600 outline-none"
+                                        >
+                                            <option value="all">All Status</option>
+                                            <option value="sent">Sent</option>
+                                            <option value="scheduled">Scheduled</option>
+                                            <option value="partial">Partial</option>
+                                            <option value="failed">Failed</option>
+                                            <option value="cancelled">Cancelled</option>
+                                        </select>
                                     </div>
 
-                                    {/* Message */}
-                                    <div className="flex-1 flex flex-col">
-                                        <div className="flex justify-between items-center mb-1.5">
-                                            <label className="text-xs font-bold text-gray-700">Message Body</label>
-                                            <ProgressBar current={message.length} max={MESSAGE_MAX} />
-                                        </div>
-                                        <textarea
-                                            value={message}
-                                            maxLength={150}
-                                            onChange={(e) => setMessage(e.target.value)}
-                                            placeholder="Type your compelling message here…"
-                                            rows={2}
-                                            className={`w-full bg-gray-50 border text-gray-900 text-sm rounded-xl focus:ring-2 focus:ring-amber-400/30 focus:border-amber-400 focus:bg-white px-3.5 py-2.5 transition-all font-medium placeholder-gray-400 resize-none outline-none flex-1 ${
-                                                !isMessageValid ? 'border-red-300 bg-red-50/50' : 'border-gray-200'
-                                            }`}
-                                        />
-                                    </div>
-
-                                    {/* Bottom bar: Type + Send */}
-                                    <div className="flex items-center justify-between gap-3 pt-1">
-                                        {/* Type selector */}
-                                        <div className="flex gap-1 bg-gray-50 p-1 rounded-xl border border-gray-100">
-                                            {(['info', 'success', 'alert'] as const).map(s => {
-                                                const cfg = TYPE_CONFIG[s];
-                                                return (
-                                                    <label
-                                                        key={s}
-                                                        className={`flex items-center gap-1.5 cursor-pointer px-3 py-1.5 rounded-lg transition-all duration-200 text-xs font-bold capitalize ${
-                                                            type === s
-                                                                ? `${cfg.activeBg} ${cfg.color} ring-1 ${cfg.ring}`
-                                                                : 'text-gray-500 hover:bg-white'
-                                                        }`}
-                                                    >
-                                                        <input type="radio" checked={type === s} onChange={() => setType(s)} className="sr-only" />
-                                                        <cfg.icon size={13} />
-                                                        {s}
-                                                    </label>
-                                                );
-                                            })}
-                                        </div>
-
-                                        <div className="flex items-center gap-3">
-                                            <label className="hidden sm:flex items-center gap-1.5 text-xs text-gray-500 cursor-pointer select-none">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={keepAfterSend}
-                                                    onChange={(e) => setKeepAfterSend(e.target.checked)}
-                                                    className="rounded border-gray-300 text-amber-500 focus:ring-amber-500 w-3.5 h-3.5"
-                                                />
-                                                Keep after send
-                                            </label>
-
-                                            <motion.button
-                                                type="submit"
-                                                disabled={isSending || !isFormValid}
-                                                whileHover={isFormValid ? { scale: 1.02 } : {}}
-                                                whileTap={isFormValid ? { scale: 0.97 } : {}}
-                                                className={`font-bold py-2.5 px-6 rounded-xl transition-all flex items-center gap-2 text-sm shadow-md ${
-                                                    isFormValid
-                                                        ? 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white shadow-amber-200/50'
-                                                        : 'bg-gray-100 text-gray-400 shadow-none cursor-not-allowed'
-                                                }`}
+                                    <div className="flex items-center gap-2">
+                                        {canManage && analytics.scheduled > 0 && (
+                                            <button
+                                                type="button"
+                                                onClick={handleProcessDueScheduled}
+                                                className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center gap-1.5 border border-indigo-200"
                                             >
-                                                {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send size={15} />}
-                                                {isSending ? 'Sending…' : 'Broadcast'}
-                                            </motion.button>
-                                        </div>
-                                    </div>
-                                </form>
-                            </div>
-                        </div>
-
-                        {/* ── Right: Phone Preview ────────────────────── */}
-                        <div className="col-span-1 lg:col-span-5 hidden lg:flex justify-center items-start">
-                            <div className="w-[280px] bg-gradient-to-br from-gray-900 via-gray-850 to-gray-800 rounded-[32px] border-[3px] border-gray-700 shadow-2xl shadow-black/20 relative overflow-hidden flex flex-col items-center"
-                                style={{ height: 'min(540px, calc(100vh - 200px))' }}>
-
-                                {/* Dynamic Island */}
-                                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[90px] h-[28px] bg-black rounded-b-2xl z-20 flex justify-center items-end pb-1">
-                                    <div className="w-8 h-[4px] bg-gray-700 rounded-full" />
-                                </div>
-
-                                {/* Screen gradient overlay */}
-                                <div className="absolute inset-0 bg-gradient-to-b from-indigo-900/15 via-transparent to-amber-900/10" />
-
-                                {/* Status Bar */}
-                                <div className="w-full px-5 pt-2 pb-0.5 flex justify-between items-center z-10 text-[10px] font-bold text-white/70">
-                                    <span>9:41</span>
-                                    <div className="flex gap-1 items-center">
-                                        <div className="w-3 h-2 bg-white/50 rounded-[1px]" />
-                                        <div className="w-3.5 h-2 bg-white/50 rounded-[1px]" />
-                                    </div>
-                                </div>
-
-                                {/* App Header */}
-                                <div className="w-full px-4 pt-1 pb-2 z-10 flex justify-between items-center">
-                                    <div className="flex items-center gap-1.5">
-                                        <div className="w-6 h-6 bg-amber-500 rounded-lg flex items-center justify-center shadow-lg shadow-amber-500/30">
-                                            <Bell className="w-3 h-3 text-white" />
-                                        </div>
-                                        <span className="text-white font-bold text-xs">Xpool</span>
-                                    </div>
-                                    <div className="flex gap-1">
-                                        {[0, 1, 2].map(i => <div key={i} className="w-1 h-1 bg-white/30 rounded-full" />)}
-                                    </div>
-                                </div>
-
-                                {/* Notification Area */}
-                                <div className="flex-1 w-full z-10 px-3 py-2 flex flex-col gap-3 overflow-hidden">
-                                    <h3 className="text-[9px] font-black text-center text-white/30 uppercase tracking-[0.2em]">Lock Screen</h3>
-
-                                    <AnimatePresence mode="wait">
-                                        {(title || message) ? (
-                                            <motion.div
-                                                key="preview"
-                                                initial={{ y: -15, opacity: 0, scale: 0.95 }}
-                                                animate={{ y: 0, opacity: 1, scale: 1 }}
-                                                exit={{ y: 15, opacity: 0 }}
-                                                transition={{ type: 'spring', stiffness: 300, damping: 25 }}
-                                                className={`${currentTypeConfig.bg} backdrop-blur-xl p-3 rounded-2xl shadow-xl border border-white/20`}
-                                            >
-                                                <div className="flex items-center justify-between mb-2">
-                                                    <div className="flex items-center gap-1.5">
-                                                        <div className={`w-5 h-5 ${currentTypeConfig.bg} rounded-md flex items-center justify-center`}>
-                                                            <currentTypeConfig.icon className={`w-3 h-3 ${currentTypeConfig.color}`} />
-                                                        </div>
-                                                        <span className="text-[9px] font-bold text-gray-500 uppercase tracking-wider">Xpool</span>
-                                                        <span className="text-[8px] text-gray-400">• Now</span>
-                                                    </div>
-                                                    <span className="text-[8px] font-bold text-gray-400 uppercase">
-                                                        {target === 'all' ? 'All' : target === 'drivers' ? 'Drivers' : 'Passengers'}
-                                                    </span>
-                                                </div>
-                                                {title && (
-                                                    <h4 className="text-[13px] font-bold text-gray-900 leading-snug mb-1 break-words">{title}</h4>
-                                                )}
-                                                {message && (
-                                                    <p className="text-[11px] text-gray-600 leading-[1.4] break-words font-medium">{message}</p>
-                                                )}
-                                                <div className="mt-2 pt-1.5 border-t border-gray-200/40 flex justify-end">
-                                                    <span className="text-[8px] text-gray-400 font-medium">Swipe to open</span>
-                                                </div>
-                                            </motion.div>
-                                        ) : (
-                                            <motion.div
-                                                key="empty"
-                                                initial={{ opacity: 0 }}
-                                                animate={{ opacity: 1 }}
-                                                className="bg-white/8 backdrop-blur-sm border border-white/15 p-5 rounded-2xl text-center"
-                                            >
-                                                <Smartphone className="w-8 h-8 text-white/30 mx-auto mb-2" />
-                                                <p className="text-[11px] text-white/50 font-medium leading-relaxed">
-                                                    Start typing to preview your notification
-                                                </p>
-                                            </motion.div>
+                                                <Zap className="w-3.5 h-3.5" />
+                                                Run Due Scheduled
+                                            </button>
                                         )}
-                                    </AnimatePresence>
-
-                                    {/* Tips */}
-                                    <div className="mt-auto p-2.5 bg-white/5 rounded-xl border border-white/10">
-                                        <p className="text-[9px] text-white/40 font-medium text-center">
-                                            💡 Keep titles under {TITLE_MAX} chars and messages under {MESSAGE_MAX} chars
-                                        </p>
+                                        <button
+                                            type="button"
+                                            onClick={fetchBroadcastHistory}
+                                            disabled={historyLoading}
+                                            className="px-3 py-2 rounded-xl bg-gray-50 hover:bg-gray-100 text-gray-700 text-xs font-bold flex items-center gap-1.5 border border-gray-200"
+                                        >
+                                            <RefreshCw className={`w-3.5 h-3.5 ${historyLoading ? 'animate-spin' : ''}`} />
+                                            Refresh
+                                        </button>
                                     </div>
                                 </div>
 
-                                {/* Home Indicator */}
-                                <div className="w-24 h-1 bg-white/25 rounded-full mb-1.5 mt-0.5 z-10" />
+                                <div className="overflow-x-auto">
+                                    {historyLoading && history.length === 0 ? (
+                                        <div className="p-10 text-center text-gray-400 text-sm flex items-center justify-center gap-2">
+                                            <Loader2 className="w-4 h-4 animate-spin" /> Loading broadcast history…
+                                        </div>
+                                    ) : filteredHistory.length === 0 ? (
+                                        <div className="p-10 text-center text-gray-400 text-sm">
+                                            No broadcasts match your filters yet.
+                                        </div>
+                                    ) : (
+                                        <table className="w-full text-left border-collapse">
+                                            <thead>
+                                                <tr className="bg-gray-50/70 text-[10px] font-extrabold text-gray-500 uppercase tracking-wider border-b border-gray-100">
+                                                    <th className="py-3 px-4">Campaign</th>
+                                                    <th className="py-3 px-3">Audience & Cat.</th>
+                                                    <th className="py-3 px-3">Status</th>
+                                                    <th className="py-3 px-3">Delivery</th>
+                                                    <th className="py-3 px-3">Timestamp</th>
+                                                    <th className="py-3 px-4 text-right">Actions</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-gray-100 text-xs">
+                                                {filteredHistory.map((item) => (
+                                                    <tr key={item.id} className="hover:bg-amber-50/20 transition-colors">
+                                                        <td className="py-3 px-4 max-w-[340px]">
+                                                            <div className="flex items-center gap-3">
+                                                                {item.image_url ? (
+                                                                    <img
+                                                                        src={item.image_url}
+                                                                        alt=""
+                                                                        className="w-12 h-10 rounded-lg object-cover border border-gray-200 shrink-0"
+                                                                    />
+                                                                ) : (
+                                                                    <div className="w-12 h-10 rounded-lg bg-gray-100 text-gray-400 flex items-center justify-center shrink-0">
+                                                                        <Bell className="w-4 h-4" />
+                                                                    </div>
+                                                                )}
+                                                                <div className="min-w-0">
+                                                                    <p className="font-bold text-gray-900 truncate">{item.title}</p>
+                                                                    <p className="text-[11px] text-gray-500 truncate">{item.message}</p>
+                                                                </div>
+                                                            </div>
+                                                        </td>
+                                                        <td className="py-3 px-3 whitespace-nowrap">
+                                                            <div className="flex flex-col gap-1">
+                                                                <span className="font-bold text-gray-700 capitalize">{item.target_audience}</span>
+                                                                <span className="text-[10px] font-semibold text-gray-400 uppercase">{item.category}</span>
+                                                            </div>
+                                                        </td>
+                                                        <td className="py-3 px-3 whitespace-nowrap">
+                                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${STATUS_STYLE[item.status] || STATUS_STYLE.draft}`}>
+                                                                {item.status}
+                                                            </span>
+                                                        </td>
+                                                        <td className="py-3 px-3 whitespace-nowrap">
+                                                            <div className="text-[11px] font-semibold text-gray-700">
+                                                                {item.total_recipients.toLocaleString()} users
+                                                            </div>
+                                                            <div className="text-[10px] text-gray-400">
+                                                                <span className="text-emerald-600 font-bold">{item.delivered_count} ok</span>
+                                                                {' • '}
+                                                                <span className={item.failed_count > 0 ? 'text-red-500 font-bold' : ''}>{item.failed_count} fail</span>
+                                                            </div>
+                                                        </td>
+                                                        <td className="py-3 px-3 whitespace-nowrap text-[11px] text-gray-500">
+                                                            {item.status === 'scheduled' && item.scheduled_for
+                                                                ? `Sched: ${new Date(item.scheduled_for).toLocaleString()}`
+                                                                : new Date(item.sent_at || item.created_at).toLocaleString()}
+                                                        </td>
+                                                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                                                            <div className="inline-flex items-center gap-1.5">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setPreviewBroadcast(item)}
+                                                                    className="p-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700"
+                                                                    title="Inspect Broadcast"
+                                                                >
+                                                                    <Eye className="w-3.5 h-3.5" />
+                                                                </button>
+                                                                {canManage && item.status === 'scheduled' && (
+                                                                    <>
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={processingActionId === item.id}
+                                                                            onClick={() => handleSendScheduledNow(item.id)}
+                                                                            className="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold"
+                                                                        >
+                                                                            Send Now
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={processingActionId === item.id}
+                                                                            onClick={() => handleCancelScheduled(item.id)}
+                                                                            className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600"
+                                                                            title="Cancel Scheduled"
+                                                                        >
+                                                                            <Ban className="w-3.5 h-3.5" />
+                                                                        </button>
+                                                                    </>
+                                                                )}
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    )}
+                                </div>
                             </div>
                         </div>
-                    </div>
+                    )}
                 </div>
             </div>
 
@@ -583,41 +1398,133 @@ Never include markdown formatting blocks. Just the raw JSON.`;
                         >
                             <div className="flex items-center gap-3 mb-3">
                                 <div className="p-2 bg-amber-100 rounded-xl">
-                                    <Send className="w-5 h-5 text-amber-600" />
+                                    {sendMode === 'schedule' ? <Calendar className="w-5 h-5 text-amber-600" /> : <Send className="w-5 h-5 text-amber-600" />}
                                 </div>
                                 <div>
-                                    <h3 className="text-lg font-bold text-gray-900">Confirm Broadcast</h3>
-                                    <p className="text-xs text-gray-500">This action cannot be undone</p>
+                                    <h3 className="text-lg font-bold text-gray-900">
+                                        {sendMode === 'schedule' ? 'Confirm Schedule' : 'Confirm Broadcast'}
+                                    </h3>
+                                    <p className="text-xs text-gray-500">
+                                        {sendMode === 'schedule'
+                                            ? `Scheduled for ${new Date(scheduledFor).toLocaleString()}`
+                                            : 'Dispatches in-app & FCM push immediately'}
+                                    </p>
                                 </div>
                             </div>
 
                             <div className="bg-gray-50 rounded-xl p-3.5 mb-4 border border-gray-100">
                                 <div className="flex items-center justify-between mb-2">
-                                    <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Preview</span>
+                                    <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{category} • {target}</span>
                                     <span className="text-[10px] font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full">
                                         {audienceCount?.toLocaleString() || 0} recipients
                                     </span>
                                 </div>
                                 <p className="font-bold text-gray-900 text-sm">{title || '(No title)'}</p>
                                 <p className="text-xs text-gray-600 mt-1 leading-relaxed">{message || '(No message)'}</p>
+                                {uploadedMedia && (
+                                    <img
+                                        src={uploadedMedia.imageUrl}
+                                        alt="Notification attachment preview"
+                                        className="w-full h-36 object-cover rounded-lg mt-2.5 border border-gray-200"
+                                    />
+                                )}
                             </div>
 
                             <div className="flex gap-2.5">
                                 <button
+                                    type="button"
                                     onClick={() => setShowConfirmModal(false)}
                                     className="flex-1 px-4 py-2.5 rounded-xl border border-gray-200 text-gray-700 font-semibold hover:bg-gray-50 transition-colors text-sm"
                                 >
                                     Cancel
                                 </button>
                                 <motion.button
+                                    type="button"
                                     onClick={handleSend}
                                     whileHover={{ scale: 1.02 }}
                                     whileTap={{ scale: 0.97 }}
                                     className="flex-1 px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 text-white font-bold hover:from-amber-600 hover:to-orange-600 transition-all shadow-md shadow-amber-200/40 text-sm"
                                 >
-                                    🚀 Send Now
+                                    {sendMode === 'schedule' ? '🗓️ Schedule' : '🚀 Send Now'}
                                 </motion.button>
                             </div>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
+
+            {/* ── History Broadcast Inspector Modal ────────────────────── */}
+            <AnimatePresence>
+                {previewBroadcast && (
+                    <motion.div
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        className="fixed inset-0 bg-black/55 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+                        onClick={() => setPreviewBroadcast(null)}
+                    >
+                        <motion.div
+                            initial={{ scale: 0.92, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            exit={{ scale: 0.92, opacity: 0 }}
+                            className="bg-white rounded-2xl max-w-lg w-full p-5 shadow-2xl"
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            <div className="flex items-center justify-between mb-3">
+                                <h3 className="text-base font-extrabold text-gray-900">Broadcast Analytics & Preview</h3>
+                                <button
+                                    type="button"
+                                    onClick={() => setPreviewBroadcast(null)}
+                                    className="p-1.5 rounded-full hover:bg-gray-100 text-gray-500"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+
+                            <div className="bg-gray-50 rounded-xl p-4 border border-gray-100 mb-4">
+                                <div className="flex items-center justify-between gap-2 mb-2">
+                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${STATUS_STYLE[previewBroadcast.status] || ''}`}>
+                                        {previewBroadcast.status}
+                                    </span>
+                                    <span className="text-[11px] font-bold text-gray-500 uppercase">
+                                        {previewBroadcast.category} • {previewBroadcast.target_audience}
+                                    </span>
+                                </div>
+                                <h4 className="font-extrabold text-gray-900 text-sm">{previewBroadcast.title}</h4>
+                                <p className="text-xs text-gray-600 mt-1 leading-relaxed">{previewBroadcast.message}</p>
+                                {previewBroadcast.image_url && (
+                                    <img
+                                        src={previewBroadcast.image_url}
+                                        alt="Broadcast media"
+                                        className="w-full max-h-60 object-contain rounded-xl mt-3 border border-gray-200 bg-white"
+                                    />
+                                )}
+                            </div>
+
+                            <div className="grid grid-cols-4 gap-2 text-center">
+                                <div className="bg-gray-50 p-2.5 rounded-xl">
+                                    <div className="text-[10px] text-gray-400 font-bold uppercase">Recipients</div>
+                                    <div className="text-sm font-black text-gray-900">{previewBroadcast.total_recipients}</div>
+                                </div>
+                                <div className="bg-gray-50 p-2.5 rounded-xl">
+                                    <div className="text-[10px] text-gray-400 font-bold uppercase">Tokens</div>
+                                    <div className="text-sm font-black text-gray-900">{previewBroadcast.total_tokens}</div>
+                                </div>
+                                <div className="bg-emerald-50 p-2.5 rounded-xl">
+                                    <div className="text-[10px] text-emerald-600 font-bold uppercase">Delivered</div>
+                                    <div className="text-sm font-black text-emerald-700">{previewBroadcast.delivered_count}</div>
+                                </div>
+                                <div className="bg-red-50 p-2.5 rounded-xl">
+                                    <div className="text-[10px] text-red-500 font-bold uppercase">Failed</div>
+                                    <div className="text-sm font-black text-red-700">{previewBroadcast.failed_count}</div>
+                                </div>
+                            </div>
+
+                            {previewBroadcast.error_summary && (
+                                <p className="mt-3 text-[11px] text-red-600 bg-red-50 border border-red-100 rounded-lg p-2">
+                                    Last delivery error: {previewBroadcast.error_summary}
+                                </p>
+                            )}
                         </motion.div>
                     </motion.div>
                 )}

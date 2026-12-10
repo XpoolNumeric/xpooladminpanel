@@ -17,6 +17,11 @@ import { motion, useReducedMotion, AnimatePresence } from 'framer-motion';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { useRealtime } from '../hooks/useRealtime';
+import {
+    AUTO_CLOSE_BADGE_TEXT,
+    isAutoClosedTrip,
+    isLiveTripStatus
+} from '../lib/tripStatusUtils';
 
 function cn(...inputs) { return twMerge(clsx(inputs)); }
 
@@ -54,9 +59,11 @@ const VEHICLE_ICONS = {
 const STATUS_CONFIG = {
     completed: { color: 'emerald', label: 'Completed', icon: CheckCircle2, dot: '#10b981' },
     active: { color: 'amber', label: 'Active', icon: Activity, dot: '#f59e0b' },
+    full: { color: 'amber', label: 'Full', icon: Activity, dot: '#f59e0b' },
     started: { color: 'amber', label: 'In Progress', icon: Zap, dot: '#f59e0b' },
     in_progress: { color: 'amber', label: 'In Progress', icon: Zap, dot: '#f59e0b' },
     accepted: { color: 'blue', label: 'Accepted', icon: CheckCircle2, dot: '#3b82f6' },
+    expired: { color: 'gray', label: 'Expired', icon: Timer, dot: '#64748b' },
     cancelled: { color: 'red', label: 'Cancelled', icon: Ban, dot: '#ef4444' },
     requested: { color: 'violet', label: 'Requested', icon: Timer, dot: '#8b5cf6' },
     pending: { color: 'violet', label: 'Pending', icon: Timer, dot: '#8b5cf6' },
@@ -170,7 +177,7 @@ const StatsBar = memo(({ trips }) => {
         acc[s] = (acc[s] || 0) + 1;
         return acc;
     }, {});
-    const active = (counts.active || 0) + (counts.started || 0) + (counts.in_progress || 0);
+    const active = (counts.active || 0) + (counts.full || 0) + (counts.started || 0) + (counts.in_progress || 0);
     const stats = [
         { label: 'Total Routes', value: trips.length, icon: Route, color: 'text-gray-700', bg: 'bg-gray-100' },
         { label: 'Live Now', value: active, icon: Activity, color: 'text-amber-600', bg: 'bg-amber-50', pulse: active > 0 },
@@ -224,7 +231,8 @@ const SkeletonCard = () => (
 const TripCard = memo(({ trip, onClick, index }) => {
     const cfg = getStatus(trip.status);
     const StatusIcon = cfg.icon;
-    const isLive = ['active', 'started', 'in_progress'].includes(trip.status?.toLowerCase());
+    const isLive = isLiveTripStatus(trip.status);
+    const autoClosed = isAutoClosedTrip(trip);
     const colorMap = {
         emerald: 'bg-emerald-50 text-emerald-700 border-emerald-200',
         amber: 'bg-amber-50 text-amber-700 border-amber-200',
@@ -247,19 +255,28 @@ const TripCard = memo(({ trip, onClick, index }) => {
         >
             {/* Card Header */}
             <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100/70 bg-white/30">
-                <div className={cn('inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-semibold border', colorMap[cfg.color])}>
-                    {isLive ? (
-                        <span className="relative w-1.5 h-1.5 rounded-full bg-amber-500">
-                            <span className="absolute inset-0 rounded-full bg-amber-400 animate-ping opacity-75" />
-                        </span>
-                    ) : <StatusIcon size={11} />}
-                    {cfg.label}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                    <div className={cn('inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-semibold border', colorMap[cfg.color])}>
+                        {isLive ? (
+                            <span className="relative w-1.5 h-1.5 rounded-full bg-amber-500">
+                                <span className="absolute inset-0 rounded-full bg-amber-400 animate-ping opacity-75" />
+                            </span>
+                        ) : <StatusIcon size={11} />}
+                        {cfg.label}
+                    </div>
                 </div>
                 <div className="flex items-center gap-2">
                     <span className="text-[10px] font-mono text-gray-300">#{trip.id.substring(0, 8).toUpperCase()}</span>
                     <ArrowUpRight size={14} className="text-gray-300" />
                 </div>
             </div>
+
+            {autoClosed && (
+                <div className="mx-5 mt-3 px-3 py-1.5 rounded-xl bg-amber-50/90 border border-amber-200/80 flex items-center gap-1.5 text-[11px] font-semibold text-amber-800">
+                    <Clock size={12} className="text-amber-600 shrink-0" />
+                    <span className="truncate">{AUTO_CLOSE_BADGE_TEXT}</span>
+                </div>
+            )}
 
             {/* Route */}
             <div className="px-6 pt-5 pb-2 flex gap-3">
@@ -327,7 +344,8 @@ const TripDetailModal = memo(({
 
     const cfg = getStatus(trip.status);
     const StatusIcon = cfg.icon;
-    const isLive = ['active', 'started', 'in_progress'].includes(trip.status?.toLowerCase());
+    const isLive = isLiveTripStatus(trip.status);
+    const autoClosed = isAutoClosedTrip(trip);
     const hasRoute = trip.start_lat && trip.end_lat;
     const hasDriver = trip.driver_lat && trip.driver_lng;
 
@@ -348,6 +366,7 @@ const TripDetailModal = memo(({
         blue: 'bg-blue-50 text-blue-700 border-blue-200',
         red: 'bg-red-50 text-red-700 border-red-200',
         violet: 'bg-violet-50 text-violet-700 border-violet-200',
+        gray: 'bg-gray-100 text-gray-600 border-gray-200',
     };
 
     const TIMELINE = [
@@ -578,6 +597,24 @@ const TripDetailModal = memo(({
                                 </div>
                             </div>
 
+                            {/* Auto-Closed Status Banner */}
+                            {autoClosed && (
+                                <div className="bg-amber-50 border border-amber-200 rounded-3xl p-5">
+                                    <h4 className="text-[10px] font-bold text-amber-800 uppercase tracking-[0.15em] flex items-center gap-1.5 mb-1.5">
+                                        <Clock size={12} /> {AUTO_CLOSE_BADGE_TEXT}
+                                    </h4>
+                                    <p className="text-xs font-medium text-amber-700 leading-relaxed">
+                                        {trip.auto_close_reason || AUTO_CLOSE_BADGE_TEXT}
+                                        {trip.needs_admin_review ? ' • Flagged for admin verification' : ''}
+                                    </p>
+                                    {trip.auto_closed_at && (
+                                        <p className="text-[11px] text-amber-600/90 mt-1.5 font-medium">
+                                            Closed at {new Date(trip.auto_closed_at).toLocaleString('en-IN')}
+                                        </p>
+                                    )}
+                                </div>
+                            )}
+
                             {/* Cancel Reason */}
                             {trip.status?.toLowerCase() === 'cancelled' && (
                                 <div className="bg-red-50 border border-red-100 rounded-3xl p-5">
@@ -638,7 +675,13 @@ function AllTrips() {
         else setRefreshing(true);
         try {
             let query = supabase.from('trips').select('*, drivers(full_name)');
-            if (filter !== 'all') query = query.eq('status', filter);
+            if (filter === 'active') {
+                query = query.in('status', ['active', 'full', 'started', 'in_progress']);
+            } else if (filter === 'auto_closed') {
+                query = query.in('completion_method', ['SYSTEM_AUTO', 'SYSTEM_AUTO_EXPIRED']);
+            } else if (filter !== 'all') {
+                query = query.eq('status', filter);
+            }
             const { data, error } = await query.order('created_at', { ascending: false });
             if (error) throw error;
             setTrips(data || []);
@@ -724,6 +767,8 @@ function AllTrips() {
         { key: 'all', label: 'All Routes' },
         { key: 'active', label: 'Active' },
         { key: 'completed', label: 'Completed' },
+        { key: 'expired', label: 'Expired' },
+        { key: 'auto_closed', label: 'Auto-Closed' },
         { key: 'cancelled', label: 'Cancelled' },
         { key: 'requested', label: 'Pending' },
     ];

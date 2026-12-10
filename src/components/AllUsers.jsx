@@ -215,14 +215,18 @@ function AllUsers() {
 
         if (!matchesSearch) return false;
 
+        const roleVal = user.user_role || user.role;
         switch (filter) {
-            case 'passenger': return user.role === 'passenger' || user.role === 'user' || !user.role;
-            case 'driver': return user.role === 'driver';
-            case 'admin': return user.role === 'admin';
+            case 'passenger': return roleVal === 'passenger' || roleVal === 'user' || !roleVal;
+            case 'driver': return roleVal === 'driver';
+            case 'incomplete': return !contact.isProfileComplete;
+            case 'admin': return roleVal === 'admin';
             case 'blocked': return user.is_blocked;
             default: return true;
         }
     });
+
+    const incompleteCount = users.filter((u) => !getUserContactInfo(u).isProfileComplete).length;
 
     const containerVariants = {
         hidden: { opacity: 0 },
@@ -271,7 +275,7 @@ function AllUsers() {
                                 />
                             </div>
                             <div className="flex items-center gap-2 p-1.5 bg-white/50 backdrop-blur rounded-xl border border-gray-200/50 overflow-x-auto w-full no-scrollbar">
-                                {['all', 'passenger', 'driver', 'admin', 'blocked'].map(f => (
+                                {['all', 'passenger', 'driver', 'incomplete', 'admin', 'blocked'].map(f => (
                                     <button
                                         key={f}
                                         onClick={() => setFilter(f)}
@@ -280,7 +284,12 @@ function AllUsers() {
                                                 : "text-gray-600 hover:bg-gray-100/80"
                                             }`}
                                     >
-                                        {f}
+                                        <span>{f === 'incomplete' ? 'Profile Incomplete' : f}</span>
+                                        {f === 'incomplete' && incompleteCount > 0 && (
+                                            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${filter === f ? 'bg-white/25 text-white' : 'bg-amber-100 text-amber-800'}`}>
+                                                {incompleteCount}
+                                            </span>
+                                        )}
                                     </button>
                                 ))}
                             </div>
@@ -330,7 +339,7 @@ function AllUsers() {
                                                         <img src={user.avatar_url} alt="" className="w-14 h-14 rounded-full object-cover border-2 border-white shadow-md bg-gray-100" />
                                                     ) : (
                                                         <div className="w-14 h-14 rounded-full bg-gradient-to-br from-blue-100 to-blue-200 border-2 border-white shadow-md flex items-center justify-center text-blue-500 font-bold text-xl">
-                                                            {user.full_name ? user.full_name.charAt(0).toUpperCase() : '?'}
+                                                            {contact.isNameComplete ? contact.displayName.charAt(0).toUpperCase() : '?'}
                                                         </div>
                                                     )}
                                                     {user.role === 'admin' && (
@@ -339,14 +348,26 @@ function AllUsers() {
                                                         </div>
                                                     )}
                                                 </div>
-                                                <div className="flex flex-col flex-1 pt-1">
-                                                    <h3 className="text-lg font-bold text-gray-900 leading-tight mb-1">{user.full_name || 'Anonymous User'}</h3>
-                                                    <span className={`text-xs font-semibold w-max px-2 py-0.5 rounded uppercase tracking-wider ${user.role === 'admin' ? 'bg-amber-100 text-amber-700' :
-                                                            user.role === 'driver' ? 'bg-emerald-100 text-emerald-700' :
-                                                                'bg-blue-100 text-blue-700'
-                                                        }`}>
-                                                        {user.role || 'Passenger'}
-                                                    </span>
+                                                <div className="flex flex-col flex-1 pt-1 min-w-0">
+                                                    <h3 className={`text-lg font-bold leading-tight mb-1 truncate ${contact.isNameComplete ? 'text-gray-900' : 'text-amber-700 italic'}`}>
+                                                        {contact.displayName}
+                                                    </h3>
+                                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                                        <span className={`text-xs font-semibold w-max px-2 py-0.5 rounded uppercase tracking-wider ${(user.user_role || user.role) === 'admin' ? 'bg-amber-100 text-amber-700' :
+                                                                (user.user_role || user.role) === 'driver' ? 'bg-emerald-100 text-emerald-700' :
+                                                                    'bg-blue-100 text-blue-700'
+                                                            }`}>
+                                                            {user.user_role || user.role || 'Passenger'}
+                                                        </span>
+                                                        {!contact.isProfileComplete && (
+                                                            <span
+                                                                className="text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300/70 px-2 py-0.5 rounded-full"
+                                                                title={`Missing: ${contact.missingFields.join(', ')}`}
+                                                            >
+                                                                Profile Incomplete
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </div>
                                             </div>
 
@@ -356,12 +377,25 @@ function AllUsers() {
                                                     <div className="w-7 h-7 rounded-lg bg-blue-50 flex items-center justify-center shrink-0">
                                                         <Mail size={14} className="text-blue-500" />
                                                     </div>
-                                                    <span
-                                                        className={`truncate ${contact.isEmailAvailable ? 'text-gray-700 font-medium' : 'text-gray-400 italic text-xs'}`}
-                                                        title={contact.realEmail || 'No email provided'}
-                                                    >
-                                                        {contact.emailDisplay}
-                                                    </span>
+                                                    <div className="flex items-center justify-between flex-1 gap-2 min-w-0">
+                                                        <span
+                                                            className={`truncate ${contact.isEmailAvailable ? 'text-gray-700 font-medium' : 'text-gray-400 italic text-xs'}`}
+                                                            title={contact.realEmail || 'No email provided'}
+                                                        >
+                                                            {contact.emailDisplay}
+                                                        </span>
+                                                        {contact.isEmailAvailable && (
+                                                            contact.isEmailVerified ? (
+                                                                <span className="text-[10px] font-semibold text-emerald-600 bg-emerald-50 border border-emerald-200/70 px-1.5 py-0.5 rounded-full flex items-center gap-1 shrink-0">
+                                                                    <CheckCircle size={10} /> Verified
+                                                                </span>
+                                                            ) : (
+                                                                <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-full shrink-0">
+                                                                    Unverified
+                                                                </span>
+                                                            )
+                                                        )}
+                                                    </div>
                                                 </div>
                                                 <div className="flex items-center gap-3 text-sm">
                                                     <div className="w-7 h-7 rounded-lg bg-blue-50 flex items-center justify-center shrink-0">
@@ -418,14 +452,34 @@ function AllUsers() {
                                         <img src={selectedUser.avatar_url} alt="" className="w-16 h-16 rounded-full object-cover border-2 border-white shadow-sm" />
                                     ) : (
                                         <div className="w-16 h-16 rounded-full bg-blue-100 flex items-center justify-center text-blue-500 font-bold text-2xl border-2 border-white shadow-sm">
-                                            {selectedUser.full_name ? selectedUser.full_name.charAt(0).toUpperCase() : '?'}
+                                            {getUserContactInfo(selectedUser).isNameComplete ? getUserContactInfo(selectedUser).displayName.charAt(0).toUpperCase() : '?'}
                                         </div>
                                     )}
                                     <div>
-                                        <h2 className="text-2xl font-extrabold text-gray-900 leading-tight">{selectedUser.full_name || 'Anonymous User'}</h2>
-                                        <p className={`text-sm font-medium ${getUserContactInfo(selectedUser).isEmailAvailable ? 'text-gray-500' : 'text-gray-400 italic'}`}>
-                                            {getUserContactInfo(selectedUser).emailDisplay}
-                                        </p>
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                            <h2 className="text-2xl font-extrabold text-gray-900 leading-tight">{getUserContactInfo(selectedUser).displayName}</h2>
+                                            {!getUserContactInfo(selectedUser).isProfileComplete && (
+                                                <span className="text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300 px-2.5 py-0.5 rounded-full">
+                                                    Profile Incomplete
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="flex items-center gap-2 mt-1 flex-wrap">
+                                            <p className={`text-sm font-medium ${getUserContactInfo(selectedUser).isEmailAvailable ? 'text-gray-500' : 'text-gray-400 italic'}`}>
+                                                {getUserContactInfo(selectedUser).emailDisplay}
+                                            </p>
+                                            {getUserContactInfo(selectedUser).isEmailAvailable && (
+                                                getUserContactInfo(selectedUser).isEmailVerified ? (
+                                                    <span className="text-[11px] font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full flex items-center gap-1">
+                                                        <CheckCircle size={11} /> Email Verified
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                                                        Email Unverified
+                                                    </span>
+                                                )
+                                            )}
+                                        </div>
                                     </div>
                                 </div>
                                 <div className="flex items-center gap-3">
@@ -472,8 +526,21 @@ function AllUsers() {
                                     </div>
                                     <div className="bg-gray-50 p-4 rounded-xl border border-gray-100">
                                         <span className="text-xs font-bold text-gray-400 uppercase tracking-widest block mb-2">Email Address</span>
-                                        <div className={`font-semibold ${getUserContactInfo(selectedUser).isEmailAvailable ? 'text-gray-900' : 'text-gray-400 italic'}`}>
-                                            {getUserContactInfo(selectedUser).emailDisplay}
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                            <span className={`font-semibold ${getUserContactInfo(selectedUser).isEmailAvailable ? 'text-gray-900' : 'text-gray-400 italic'}`}>
+                                                {getUserContactInfo(selectedUser).emailDisplay}
+                                            </span>
+                                            {getUserContactInfo(selectedUser).isEmailAvailable && (
+                                                getUserContactInfo(selectedUser).isEmailVerified ? (
+                                                    <span className="text-[11px] font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full flex items-center gap-1">
+                                                        <CheckCircle size={11} /> Verified
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                                                        Unverified
+                                                    </span>
+                                                )
+                                            )}
                                         </div>
                                     </div>
                                     <div className="bg-gray-50 p-4 rounded-xl border border-gray-100">

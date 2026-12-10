@@ -45,7 +45,7 @@ function Dashboard() {
                 supabase.from('profiles').select('*', { count: 'exact', head: true }),
                 supabase.from('drivers').select('*', { count: 'exact', head: true }).eq('status', 'approved'),
                 supabase.from('trips').select('*', { count: 'exact', head: true }),
-                supabase.from('trips').select('created_at, price_per_seat').eq('status', 'completed'),
+                supabase.from('trips').select('created_at, price_per_seat').eq('status', 'completed').or('completion_method.is.null,completion_method.neq.SYSTEM_AUTO'),
                 supabase.from('ride_payments').select('commission_amount, driver_amount')
             ]);
 
@@ -69,7 +69,8 @@ function Dashboard() {
                 .from('trips')
                 .select('created_at, price_per_seat')
                 .gte('created_at', sevenDaysAgo.toISOString())
-                .eq('status', 'completed');
+                .eq('status', 'completed')
+                .or('completion_method.is.null,completion_method.neq.SYSTEM_AUTO');
 
             const grouped = {};
             for (let i = 6; i >= 0; i--) {

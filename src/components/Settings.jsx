@@ -13,6 +13,7 @@ import StaffManagementSection from './StaffManagementSection';
 import StaffAuditLogsSection from './StaffAuditLogsSection';
 import AuthSettingsSection from './AuthSettingsSection';
 import PaymentMonitoringSection from './PaymentMonitoringSection';
+import NearbySettingsSection from './NearbySettingsSection';
 import { useStaffAuth } from '../context/StaffAuthContext';
 
 // ─── Default Tier Data (mirrors calculate-fare edge function) ────────────────
@@ -263,6 +264,18 @@ function Settings() {
                             Authentication Settings
                         </button>
                         <button
+                            onClick={() => setActiveTab('nearby')}
+                            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shrink-0 ${
+                                activeTab === 'nearby'
+                                    ? 'bg-amber-500 text-white shadow-md shadow-amber-500/20'
+                                    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+                            }`}
+                            data-testid="tab-nearby-settings"
+                        >
+                            <Route size={15} />
+                            Nearby Rides &amp; Requests
+                        </button>
+                        <button
                             onClick={() => setActiveTab('staff')}
                             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shrink-0 ${
                                 activeTab === 'staff'
@@ -291,6 +304,9 @@ function Settings() {
 
                     {/* ── Tab Content: Authentication Settings ─────────── */}
                     {activeTab === 'auth' && <AuthSettingsSection />}
+
+                    {/* ── Tab Content: Nearby Rides & Requests ──────────── */}
+                    {activeTab === 'nearby' && <NearbySettingsSection />}
 
                     {/* ── Tab Content: Staff Management ────────────────── */}
                     {activeTab === 'staff' && <StaffManagementSection />}
