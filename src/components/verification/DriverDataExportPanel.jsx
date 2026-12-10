@@ -239,8 +239,10 @@ export default function DriverDataExportPanel({
                 clearInterval(progressTimerRef.current);
                 progressTimerRef.current = null;
             }
+            idempotencyKeyRef.current = generateExportIdempotencyKey(driver.id);
             setExportError(err.message || 'Archive generation failed.');
             toast.error(err.message || 'Export failed');
+            await loadHistoryAndLogs();
         } finally {
             setExporting(false);
         }
@@ -555,14 +557,17 @@ export default function DriverDataExportPanel({
                             >
                                 <div>
                                     <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-gray-900 text-amber-300 font-mono text-[10px] font-bold mr-2">
-                                        {log.event_type}
+                                        {log.action || log.event_type}
                                     </span>
                                     <span className="font-semibold text-gray-700">
-                                        by {log.admin_email || 'Staff Admin'}
+                                        by {log.actor_email || log.admin_email || 'Staff Admin'}
                                     </span>
-                                    {log.details && Object.keys(log.details).length > 0 && (
+                                    {log.reason && (
+                                        <span className="text-gray-600 ml-1">• {log.reason}</span>
+                                    )}
+                                    {(log.metadata || log.details) && Object.keys(log.metadata || log.details).length > 0 && (
                                         <div className="text-[11px] text-gray-500 mt-1 font-mono break-all">
-                                            {JSON.stringify(log.details)}
+                                            {JSON.stringify(log.metadata || log.details)}
                                         </div>
                                     )}
                                 </div>
@@ -878,13 +883,13 @@ export default function DriverDataExportPanel({
                                     {proofFilesForDeletion.map((f, i) => (
                                         <div key={`${f.storagePath}-${i}`} className="px-3.5 py-2 flex items-center justify-between gap-3">
                                             <div className="min-w-0">
-                                                <div className="font-bold text-gray-900 truncate">{f.zipPath}</div>
+                                                <div className="font-bold text-gray-900 truncate">{f.zipPath || f.path}</div>
                                                 <div className="font-mono text-[10px] text-gray-500 truncate">
-                                                    {f.bucket}/{f.storagePath} ({f.sourceColumn})
+                                                    {f.bucket}/{f.storagePath} ({f.sourceColumn || f.columnName || 'storage'})
                                                 </div>
                                             </div>
                                             <div className="font-semibold text-gray-600 whitespace-nowrap">
-                                                {formatBytes(f.sizeBytes)}
+                                                {formatBytes(f.sizeBytes ?? f.size)}
                                             </div>
                                         </div>
                                     ))}

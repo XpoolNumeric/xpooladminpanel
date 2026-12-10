@@ -105,10 +105,11 @@ export interface DriverExportAuditLog {
     id: string;
     export_id?: string | null;
     driver_id: string;
-    admin_id?: string | null;
-    admin_email?: string | null;
-    event_type: string;
-    details?: Record<string, any> | null;
+    actor_id?: string | null;
+    actor_email?: string | null;
+    action: string;
+    reason?: string | null;
+    metadata?: Record<string, any> | null;
     created_at: string;
 }
 
@@ -137,11 +138,13 @@ export interface PurgeQuarantineParams {
 
 export async function extractEdgeError(error: any, data: any, fallback: string): Promise<string> {
     if (data?.message) return String(data.message);
+    if (data?.msg) return String(data.msg);
     if (data?.error && typeof data.error === 'string') return String(data.error);
     try {
         if (error?.context && typeof error.context.json === 'function') {
             const parsed = await error.context.json();
             if (parsed?.message) return String(parsed.message);
+            if (parsed?.msg) return String(parsed.msg);
             if (parsed?.error) return String(parsed.error);
         }
     } catch {
