@@ -1,7 +1,12 @@
 import React, { useEffect, useState, memo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
-import { verifyDriverDocumentWithOpenRouter } from '../utils/adminAiService';
+import {
+    runDriverAutoCheckPipeline,
+    fetchLatestDriverVerificationReport,
+    recordAdminVerificationDecision,
+} from '../utils/driverVerificationService';
+import DriverVerificationDashboard from './verification/DriverVerificationDashboard';
 import { ArrowLeft, Check, X, Loader2, FileText, Smartphone, Mail, Calendar, Briefcase, MapPin, ZoomIn, Car, FileCheck, Info, Search, Clock, Power, Bell, Edit2, Save, User, Zap, ShieldCheck, AlertTriangle, ExternalLink, RefreshCw, Eye } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Sidebar from './Sidebar';
@@ -109,6 +114,11 @@ function DriverReview() {
     const [verifyingDetails, setVerifyingDetails] = useState(false);
     const [signedUrls, setSignedUrls] = useState({});
     const [resolvingUrls, setResolvingUrls] = useState(false);
+    const [verifReport, setVerifReport] = useState(null);
+    const [verifLoading, setVerifLoading] = useState(false);
+    const [verifStageIndex, setVerifStageIndex] = useState(0);
+    const [verifError, setVerifError] = useState(null);
+    const [rejectionReason, setRejectionReason] = useState('');
 
     const getStorageUrl = (path, folder) => {
         if (!path) return null;
@@ -137,8 +147,22 @@ function DriverReview() {
         return getStorageUrl(path, folder);
     };
 
+    const loadVerificationReport = async (showSpinner = true) => {
+        if (!id) return;
+        if (showSpinner) setVerifLoading(true);
+        try {
+            const loaded = await fetchLatestDriverVerificationReport(id);
+            setVerifReport(loaded);
+        } catch (err) {
+            console.warn('[DriverReview] Failed loading verification report:', err);
+        } finally {
+            if (showSpinner) setVerifLoading(false);
+        }
+    };
+
     useEffect(() => {
         fetchDriverDetails();
+        loadVerificationReport(true);
 
         const interval = setInterval(() => {
             if (!isEditing) fetchDriverDetails(false);
@@ -208,67 +232,54 @@ function DriverReview() {
         }
     };
 
-    const runAIVerify = async (frontUrl, backUrl, type) => {
-        if (!frontUrl && !backUrl) return null;
-        try {
-            const frontBase64 = frontUrl ? await urlToBase64(frontUrl) : null;
-            const backBase64 = backUrl ? await urlToBase64(backUrl) : null;
-            return await verifyDriverDocumentWithOpenRouter({
-                docType: type,
-                frontBase64,
-                backBase64,
-            });
-        } catch (e) {
-            console.error(`Error verifying ${type}:`, e);
-            return null;
-        }
-    };
-
     const handleAIVerify = async () => {
+        if (verifyingDetails) return;
         setVerifyingDetails(true);
-        const toastId = toast.loading("AI is scanning and verifying documents...", { duration: 15000 });
+        setVerifError(null);
+        setVerifStageIndex(0);
+        const toastId = toast.loading("Running Multi-Layer Verification Pipeline...", { duration: 20000 });
+
+        // Visual progress steps while backend executes Layers 1 → 4
+        const stageTimer1 = setTimeout(() => setVerifStageIndex(1), 2200);
+        const stageTimer2 = setTimeout(() => setVerifStageIndex(2), 4500);
+        const stageTimer3 = setTimeout(() => setVerifStageIndex(3), 6500);
 
         try {
-            const dlFrontUrl = signedUrls['dl_front'] || getStorageUrl(driver.dl_front_url, 'dl_front');
-            const dlBackUrl = signedUrls['dl_back'] || getStorageUrl(driver.dl_back_url, 'dl_back');
-            const rcFrontUrl = signedUrls['rc_front'] || getStorageUrl(driver.rc_front_url, 'rc_front');
-            const rcBackUrl = signedUrls['rc_back'] || getStorageUrl(driver.rc_back_url, 'rc_back');
-            const idFrontUrl = signedUrls['id_front'] || getStorageUrl(driver.aadhaar_pan_front_url, 'aadhaar_front');
-            const idBackUrl = signedUrls['id_back'] || getStorageUrl(driver.aadhaar_pan_back_url, 'aadhaar_back');
+            const result = await runDriverAutoCheckPipeline({
+                driverId: id,
+                idempotencyKey: `dv_${id}_${Date.now()}`,
+                userConsentOfficial: false,
+            });
 
-            const [dlRes, rcRes, idRes] = await Promise.all([
-                runAIVerify(dlFrontUrl, dlBackUrl, 'DL'),
-                runAIVerify(rcFrontUrl, rcBackUrl, 'RC'),
-                runAIVerify(idFrontUrl, idBackUrl, 'ID')
-            ]);
+            setVerifStageIndex(4);
+            await loadVerificationReport(false);
 
-            const updates = { ...editedData };
-            let updatedAny = false;
+            // Non-destructively offer extracted OCR numbers into editable fields
+            const docs = result?.documents || [];
+            const dlDoc = docs.find((d) => d.document_key === 'dl');
+            const rcDoc = docs.find((d) => d.document_key === 'rc');
+            const idDoc = docs.find((d) => d.document_key === 'id');
+            setEditedData((prev) => ({
+                ...prev,
+                full_name: prev.full_name || dlDoc?.extracted_fields?.name || idDoc?.extracted_fields?.name || prev.full_name,
+                dl_number: prev.dl_number || dlDoc?.extracted_fields?.document_number || prev.dl_number,
+                dob: prev.dob || dlDoc?.extracted_fields?.dob || prev.dob,
+                vehicle_number: prev.vehicle_number || rcDoc?.extracted_fields?.vehicle_number || prev.vehicle_number,
+                aadhaar_pan_number: prev.aadhaar_pan_number || idDoc?.extracted_fields?.document_number || prev.aadhaar_pan_number,
+            }));
 
-            if (dlRes?.extracted_data) {
-                if (dlRes.extracted_data.name) { updates.full_name = dlRes.extracted_data.name; updatedAny = true; }
-                if (dlRes.extracted_data.dl_number) { updates.dl_number = dlRes.extracted_data.dl_number; updatedAny = true; }
-                if (dlRes.extracted_data.dob) { updates.dob = dlRes.extracted_data.dob; updatedAny = true; }
-            }
-            if (rcRes?.extracted_data) {
-                if (rcRes.extracted_data.vehicle_number) { updates.vehicle_number = rcRes.extracted_data.vehicle_number; updatedAny = true; }
-                if (rcRes.extracted_data.vehicle_class) { updates.vehicle_type = rcRes.extracted_data.vehicle_class; updatedAny = true; }
-            }
-            if (idRes?.extracted_data) {
-                if (idRes.extracted_data.id_number) { updates.aadhaar_pan_number = idRes.extracted_data.id_number; updatedAny = true; }
-            }
-
-            if (updatedAny) {
-                setEditedData(updates);
-                setIsEditing(true);
-                toast.success("AI extraction completed! Review the auto-filled details.", { id: toastId });
-            } else {
-                toast.error("AI could not extract confident data from the documents.", { id: toastId });
-            }
+            const score = result?.trustScore?.total_score ?? result?.session?.trust_score ?? 0;
+            const cls = result?.session?.classification || result?.trustScore?.classification || 'PENDING';
+            toast.success(`Verification complete: ${score}/100 (${cls})`, { id: toastId, duration: 5000 });
         } catch (err) {
-            toast.error("AI Auto-Fill encountered an error.", { id: toastId });
+            const msg = err?.message || "Verification pipeline encountered an error.";
+            setVerifError(msg);
+            toast.error(msg, { id: toastId, duration: 6000 });
             console.error(err);
         } finally {
+            clearTimeout(stageTimer1);
+            clearTimeout(stageTimer2);
+            clearTimeout(stageTimer3);
             setVerifyingDetails(false);
         }
     };
@@ -295,14 +306,20 @@ function DriverReview() {
     };
 
     const updateStatus = async () => {
+        if (confirmModal.action === 'reject' && !rejectionReason.trim()) {
+            toast.error('Please enter a recorded reason for rejecting this driver.');
+            return;
+        }
         setActionLoading(true);
         try {
             let rpcSuccess = false;
+            const recordedReason = confirmModal.action === 'reject' ? rejectionReason.trim() : null;
             // 1. Try atomic admin RPC (bypasses RLS recursion completely)
             try {
                 const { data: rpcData, error: rpcError } = await supabase.rpc('admin_update_driver_status', {
                     p_driver_id: id,
-                    p_status: confirmModal.status
+                    p_status: confirmModal.status,
+                    ...(recordedReason ? { p_rejection_reason: recordedReason } : {}),
                 });
                 if (!rpcError && rpcData?.success) {
                     rpcSuccess = true;
@@ -315,7 +332,8 @@ function DriverReview() {
             if (!rpcSuccess) {
                 const { error } = await supabase.from('drivers').update({
                     status: confirmModal.status,
-                    verification_status: confirmModal.status
+                    verification_status: confirmModal.status,
+                    ...(recordedReason ? { rejection_reason: recordedReason } : {}),
                 }).eq('id', id);
 
                 if (error) throw error;
@@ -327,13 +345,20 @@ function DriverReview() {
                         title: `Application ${confirmModal.status.charAt(0).toUpperCase() + confirmModal.status.slice(1)}`,
                         message: confirmModal.status === 'approved'
                             ? "Congratulations! Your driver application has been approved. You can now start taking rides."
-                            : "Your application was not approved. Please review your documents and try again.",
+                            : `Your application was not approved${recordedReason ? ` (${recordedReason})` : ''}. Please review your documents and try again.`,
                         type: 'system',
                         status: 'unread',
                         read: false
                     }).select();
                 }
             }
+
+            await recordAdminVerificationDecision({
+                driverId: id,
+                sessionId: verifReport?.session?.id,
+                decision: confirmModal.status,
+                reason: recordedReason || `Explicit admin ${confirmModal.status}`,
+            });
 
             toast.success(`Driver ${confirmModal.status} successfully!`);
             setTimeout(() => {
@@ -384,6 +409,7 @@ function DriverReview() {
     };
 
     const openConfirmModal = (status) => {
+        setRejectionReason('');
         setConfirmModal({
             open: true,
             action: status === 'approved' ? 'approve' : 'reject',
@@ -675,6 +701,22 @@ function DriverReview() {
                                     <PhotoCard label="RC Front" url={signedUrls['rc_front'] || getStorageUrl(driver.rc_front_url, 'rc_front')} onOpen={setImageModal} isLoading={resolvingUrls} />
                                     <PhotoCard label="RC Back" url={signedUrls['rc_back'] || getStorageUrl(driver.rc_back_url, 'rc_back')} onOpen={setImageModal} isLoading={resolvingUrls} />
                                 </div>
+
+                                <DriverVerificationDashboard
+                                    driver={driver}
+                                    report={verifReport}
+                                    loadingReport={verifLoading}
+                                    runningAutoCheck={verifyingDetails}
+                                    activeStageIndex={verifStageIndex}
+                                    autoCheckError={verifError}
+                                    onRunAutoCheck={handleAIVerify}
+                                    onRefreshReport={() => loadVerificationReport(false)}
+                                    onOpenDocument={setImageModal}
+                                    onRequestApprove={() => openConfirmModal('approved')}
+                                    onRequestReject={() => openConfirmModal('rejected')}
+                                    signedUrls={signedUrls}
+                                    getStorageUrl={getStorageUrl}
+                                />
                             </motion.div>
                         </div>
                     </motion.div>
@@ -754,12 +796,21 @@ function DriverReview() {
                                     {confirmModal.action === 'approve' ? <Check size={32} /> : <X size={32} />}
                                 </div>
                                 <h2 className="text-2xl font-extrabold text-gray-900 mb-2">{confirmModal.action === 'approve' ? 'Approve Driver?' : 'Reject Driver?'}</h2>
-                                <p className="text-gray-500 font-medium mb-8">
+                                <p className="text-gray-500 font-medium mb-4">
                                     {confirmModal.action === 'approve'
                                         ? `Confirm approval for ${driver.full_name}. They will be notified via their app immediately.`
-                                        : `Confirm rejection for ${driver.full_name}. They will be asked to re-upload documents.`
+                                        : `Confirm rejection for ${driver.full_name}. Enter a clear reason recorded in the immutable audit log.`
                                     }
                                 </p>
+                                {confirmModal.action === 'reject' && (
+                                    <textarea
+                                        rows={2}
+                                        value={rejectionReason}
+                                        onChange={(e) => setRejectionReason(e.target.value)}
+                                        placeholder="Recorded rejection reason (e.g., Expired insurance or mismatched DL name)..."
+                                        className="w-full text-xs border border-red-200 rounded-xl p-2.5 mb-5 text-left outline-none focus:ring-2 focus:ring-red-400"
+                                    />
+                                )}
                                 <div className="flex gap-3 w-full">
                                     <button className="flex-1 px-4 py-3 rounded-xl font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 transition-colors" onClick={closeConfirmModal} disabled={actionLoading}>Cancel</button>
                                     <button

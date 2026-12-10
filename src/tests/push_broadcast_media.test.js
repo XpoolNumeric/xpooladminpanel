@@ -64,7 +64,7 @@ describe('Admin Rich Push Broadcast Console', () => {
         assert.ok(aiSvcSrc.includes("mode: 'push_copy'"));
         assert.ok(aiSvcSrc.includes("mode: 'document_ocr'"));
         assert.ok(aiSvcSrc.includes('nvidia/nemotron-3.5-lightning:free'));
-        assert.ok(driverReviewSrc.includes('verifyDriverDocumentWithOpenRouter'));
+        assert.ok(driverReviewSrc.includes('runDriverAutoCheckPipeline'));
         assert.ok(!driverReviewSrc.includes('VITE_GEMINI_API_KEY'));
         assert.ok(!pushSrc.includes('VITE_GEMINI_API_KEY'));
         assert.ok(!aiSvcSrc.includes('sk-or-v1'));
