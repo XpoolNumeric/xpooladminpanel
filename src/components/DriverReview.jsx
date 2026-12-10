@@ -213,25 +213,6 @@ function DriverReview() {
         }
     };
 
-    const urlToBase64 = async (url) => {
-        if (!url) return null;
-        try {
-            const response = await fetch(url);
-            const blob = await response.blob();
-            return new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onloadend = () => {
-                    resolve(reader.result.split(",")[1]);
-                };
-                reader.onerror = reject;
-                reader.readAsDataURL(blob);
-            });
-        } catch (e) {
-            console.error("Failed to load image from URL", url, e);
-            return null;
-        }
-    };
-
     const handleAIVerify = async () => {
         if (verifyingDetails) return;
         setVerifyingDetails(true);
@@ -657,10 +638,6 @@ function DriverReview() {
                                         )}
                                     </div>
                                 </div>
-
-                                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                                    {/* Vehicle photos have been removed from onboarding */}
-                                </div>
                             </motion.div>
 
                             <motion.div variants={itemVariants} className="glass-card rounded-[2rem] p-6 lg:p-8 border border-white">
@@ -701,25 +678,28 @@ function DriverReview() {
                                     <PhotoCard label="RC Front" url={signedUrls['rc_front'] || getStorageUrl(driver.rc_front_url, 'rc_front')} onOpen={setImageModal} isLoading={resolvingUrls} />
                                     <PhotoCard label="RC Back" url={signedUrls['rc_back'] || getStorageUrl(driver.rc_back_url, 'rc_back')} onOpen={setImageModal} isLoading={resolvingUrls} />
                                 </div>
-
-                                <DriverVerificationDashboard
-                                    driver={driver}
-                                    report={verifReport}
-                                    loadingReport={verifLoading}
-                                    runningAutoCheck={verifyingDetails}
-                                    activeStageIndex={verifStageIndex}
-                                    autoCheckError={verifError}
-                                    onRunAutoCheck={handleAIVerify}
-                                    onRefreshReport={() => loadVerificationReport(false)}
-                                    onOpenDocument={setImageModal}
-                                    onRequestApprove={() => openConfirmModal('approved')}
-                                    onRequestReject={() => openConfirmModal('rejected')}
-                                    signedUrls={signedUrls}
-                                    getStorageUrl={getStorageUrl}
-                                />
                             </motion.div>
                         </div>
                     </motion.div>
+
+                    {/* Full-Width Trust Intelligence Workspace */}
+                    <div className="mt-6 w-full">
+                        <DriverVerificationDashboard
+                            driver={driver}
+                            report={verifReport}
+                            loadingReport={verifLoading}
+                            runningAutoCheck={verifyingDetails}
+                            activeStageIndex={verifStageIndex}
+                            autoCheckError={verifError}
+                            onRunAutoCheck={handleAIVerify}
+                            onRefreshReport={() => loadVerificationReport(false)}
+                            onOpenDocument={setImageModal}
+                            onRequestApprove={() => openConfirmModal('approved')}
+                            onRequestReject={() => openConfirmModal('rejected')}
+                            signedUrls={signedUrls}
+                            getStorageUrl={getStorageUrl}
+                        />
+                    </div>
                 </main>
             </div>
 

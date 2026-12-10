@@ -58,7 +58,11 @@ describe('Admin Driver Verification & Trust Intelligence Integration', () => {
         assert.ok(dashSrc.includes('Request Re-upload'));
         assert.ok(dashSrc.includes('Manual Review'));
         assert.ok(dashSrc.includes('PDF Report'));
-        assert.ok(dashSrc.includes('History ('));
+        assert.ok(dashSrc.includes('Overview & Alerts'));
+        assert.ok(dashSrc.includes('Document Intelligence'));
+        assert.ok(dashSrc.includes('Cross-Verification'));
+        assert.ok(dashSrc.includes('Gov Sources & Audit'));
+        assert.ok(dashSrc.includes('cleanFieldValue'));
         assert.ok(dashSrc.includes('Verify Provider'));
         assert.ok(reviewSrc.includes('DriverVerificationDashboard'));
         assert.ok(reviewSrc.includes('rejectionReason'));
