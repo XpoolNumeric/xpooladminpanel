@@ -5,18 +5,24 @@ export type DriverDocumentType = 'DL' | 'RC' | 'ID';
 
 const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
-const LOCAL_TEXT_MODELS = [
-    'nvidia/nemotron-3.5-lightning:free',
-    'liquid/lfm-3-1.7b:free',
-    'openrouter/free',
-    'google/gemma-4-26b-a4b-it:free',
+interface ModelSpec {
+    id: string;
+    reasoning?: { effort: 'none' | 'minimal' | 'low' };
+}
+
+const LOCAL_TEXT_MODELS: ModelSpec[] = [
+    { id: 'nvidia/nemotron-3.5-lightning:free', reasoning: { effort: 'none' } },
+    { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', reasoning: { effort: 'low' } },
+    { id: 'liquid/lfm-3-1.7b:free' },
+    { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', reasoning: { effort: 'none' } },
+    { id: 'openrouter/free' },
 ];
 
-const LOCAL_VISION_MODELS = [
-    'nvidia/nemotron-3.5-super-vl:free',
-    'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
-    'google/gemma-4-26b-a4b-it:free',
-    'openrouter/free',
+const LOCAL_VISION_MODELS: ModelSpec[] = [
+    { id: 'nvidia/nemotron-3.5-super-vl:free', reasoning: { effort: 'low' } },
+    { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', reasoning: { effort: 'none' } },
+    { id: 'google/gemma-4-26b-a4b-it:free' },
+    { id: 'openrouter/free' },
 ];
 
 async function parseEdgeError(error: any, data: any, fallback: string): Promise<string> {
@@ -52,7 +58,7 @@ function extractJsonObject(rawText: string): any {
 }
 
 async function callLocalOpenRouterFallback(params: {
-    models: string[];
+    models: ModelSpec[];
     messages: unknown[];
     temperature: number;
     maxTokens: number;
@@ -63,8 +69,17 @@ async function callLocalOpenRouterFallback(params: {
         return null;
     }
 
-    for (const model of params.models) {
+    for (const spec of params.models) {
         try {
+            const payloadBody: Record<string, unknown> = {
+                model: spec.id,
+                messages: params.messages,
+                temperature: params.temperature,
+                max_tokens: params.maxTokens,
+            };
+            if (spec.reasoning) {
+                payloadBody.reasoning = spec.reasoning;
+            }
             const response = await fetch(OPENROUTER_CHAT_URL, {
                 method: 'POST',
                 headers: {
@@ -73,18 +88,13 @@ async function callLocalOpenRouterFallback(params: {
                     'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://xpool.app',
                     'X-Title': params.title,
                 },
-                body: JSON.stringify({
-                    model,
-                    messages: params.messages,
-                    temperature: params.temperature,
-                    max_tokens: params.maxTokens,
-                }),
+                body: JSON.stringify(payloadBody),
             });
             if (!response.ok) continue;
             const payload = await response.json();
             const rawContent = payload?.choices?.[0]?.message?.content;
             if (!rawContent || !String(rawContent).trim()) continue;
-            return { model, parsed: extractJsonObject(rawContent) };
+            return { model: spec.id, parsed: extractJsonObject(rawContent) };
         } catch {
             // Try next fallback model
         }
@@ -122,7 +132,7 @@ export async function generatePushCopyWithOpenRouter(params: {
     const localFallback = await callLocalOpenRouterFallback({
         models: LOCAL_TEXT_MODELS,
         temperature: 0.7,
-        maxTokens: 900,
+        maxTokens: 1500,
         title: 'Xpool Admin Broadcast AI',
         messages: [
             {
@@ -184,7 +194,7 @@ export async function verifyDriverDocumentWithOpenRouter(params: {
     const localFallback = await callLocalOpenRouterFallback({
         models: LOCAL_VISION_MODELS,
         temperature: 0.1,
-        maxTokens: 1200,
+        maxTokens: 1500,
         title: 'Xpool Driver Proof AI',
         messages: [{ role: 'user', content: userContent }],
     });
