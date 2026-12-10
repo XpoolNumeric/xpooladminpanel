@@ -7,7 +7,9 @@ import {
     recordAdminVerificationDecision,
 } from '../utils/driverVerificationService';
 import DriverVerificationDashboard from './verification/DriverVerificationDashboard';
-import { ArrowLeft, Check, X, Loader2, FileText, Smartphone, Mail, Calendar, Briefcase, MapPin, ZoomIn, Car, FileCheck, Info, Search, Clock, Power, Bell, Edit2, Save, User, Zap, ShieldCheck, AlertTriangle, ExternalLink, RefreshCw, Eye } from 'lucide-react';
+import DriverDataExportPanel from './verification/DriverDataExportPanel';
+import { useStaffAuth } from '../context/StaffAuthContext';
+import { ArrowLeft, Check, X, Loader2, FileText, Smartphone, Mail, Calendar, Briefcase, MapPin, ZoomIn, Car, FileCheck, Info, Search, Clock, Power, Bell, Edit2, Save, User, Zap, ShieldCheck, AlertTriangle, ExternalLink, RefreshCw, Eye, FolderArchive } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Sidebar from './Sidebar';
 import { motion, useReducedMotion, AnimatePresence } from 'framer-motion';
@@ -103,6 +105,9 @@ PulseBackground.displayName = "PulseBackground";
 function DriverReview() {
     const { id } = useParams();
     const navigate = useNavigate();
+    const { hasPermission } = useStaffAuth();
+    const canExportDriverData = hasPermission('proofs.view') || hasPermission('driver_approvals.view');
+    const [exportModalOpen, setExportModalOpen] = useState(false);
     const [driver, setDriver] = useState(null);
     const [loading, setLoading] = useState(true);
     const [imageModal, setImageModal] = useState({ open: false, url: '', label: '', isPdf: false });
@@ -486,16 +491,29 @@ function DriverReview() {
                             <span>Dashboard</span>
                         </button>
 
-                        <button
-                            onClick={() => isEditing ? handleSaveDetails() : setIsEditing(true)}
-                            className={cn(
-                                "flex items-center gap-2 px-6 py-2 rounded-xl font-bold transition-all shadow-sm",
-                                isEditing ? "bg-emerald-500 text-white shadow-emerald-500/20" : "bg-white text-gray-700 border border-gray-200 hover:bg-gray-50"
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            {canExportDriverData && (
+                                <button
+                                    type="button"
+                                    onClick={() => setExportModalOpen(true)}
+                                    className="flex items-center gap-2 px-4 py-2 rounded-xl font-bold transition-all shadow-sm bg-gray-900 text-white hover:bg-gray-800"
+                                >
+                                    <FolderArchive size={16} className="text-amber-400" />
+                                    <span>Download All Data &amp; Proofs</span>
+                                </button>
                             )}
-                        >
-                            {actionLoading ? <Loader2 size={16} className="animate-spin" /> : (isEditing ? <Save size={16} /> : <Edit2 size={16} />)}
-                            <span>{isEditing ? 'Save Changes' : 'Edit Details'}</span>
-                        </button>
+
+                            <button
+                                onClick={() => isEditing ? handleSaveDetails() : setIsEditing(true)}
+                                className={cn(
+                                    "flex items-center gap-2 px-6 py-2 rounded-xl font-bold transition-all shadow-sm",
+                                    isEditing ? "bg-emerald-500 text-white shadow-emerald-500/20" : "bg-white text-gray-700 border border-gray-200 hover:bg-gray-50"
+                                )}
+                            >
+                                {actionLoading ? <Loader2 size={16} className="animate-spin" /> : (isEditing ? <Save size={16} /> : <Edit2 size={16} />)}
+                                <span>{isEditing ? 'Save Changes' : 'Edit Details'}</span>
+                            </button>
+                        </div>
                     </div>
 
                     <motion.div variants={containerVariants} initial="hidden" animate="visible" className="w-full flex md:flex-row flex-col gap-6 md:gap-8 lg:gap-10">
@@ -699,6 +717,16 @@ function DriverReview() {
                             signedUrls={signedUrls}
                             getStorageUrl={getStorageUrl}
                         />
+
+                        {canExportDriverData && (
+                            <DriverDataExportPanel
+                                driver={driver}
+                                exportModalOpen={exportModalOpen}
+                                onOpenExportModal={() => setExportModalOpen(true)}
+                                onCloseExportModal={() => setExportModalOpen(false)}
+                                onProofsUpdated={fetchDriverDetails}
+                            />
+                        )}
                     </div>
                 </main>
             </div>

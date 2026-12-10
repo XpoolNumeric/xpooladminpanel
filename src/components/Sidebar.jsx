@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { LogOut, X, Menu, Shield, Wallet, Map, Users, Navigation, Compass, Settings as SettingsIcon, FileText, Database, LayoutDashboard, ChevronRight, Bell, Tag } from 'lucide-react';
+import { LogOut, X, Menu, Shield, Wallet, Map, Users, Navigation, Compass, Settings as SettingsIcon, FileText, Database, LayoutDashboard, ChevronRight, Bell, Tag, FolderArchive } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { useStaffAuth } from '../context/StaffAuthContext';
@@ -26,6 +26,7 @@ const Sidebar = ({ isOpen, setIsOpen }) => {
     const allNavItems = [
         { label: 'Dashboard', icon: LayoutDashboard, path: '/dashboard', permission: 'dashboard.view' },
         { label: 'Driver Proofs & Approvals', icon: Shield, path: '/approvals', permission: 'driver_approvals.view' },
+        { label: 'Driver Export History', icon: FolderArchive, path: '/driver-exports', permission: 'proofs.view' },
         { label: 'All Users', icon: Users, path: '/users', permission: 'users.view' },
         { label: 'All Trips', icon: Map, path: '/trips', permission: 'trips.view' },
         { label: 'Passenger Driver Requests', icon: Compass, path: '/driver-requests', permission: 'trips.view' },
