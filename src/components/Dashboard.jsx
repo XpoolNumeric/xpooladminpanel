@@ -43,7 +43,7 @@ function Dashboard() {
                 { data: paymentsData }
             ] = await Promise.all([
                 supabase.from('profiles').select('*', { count: 'exact', head: true }),
-                supabase.from('drivers').select('*', { count: 'exact', head: true }).eq('status', 'approved'),
+                supabase.from('drivers').select('*', { count: 'exact', head: true }).or('verification_status.eq.approved,status.eq.approved'),
                 supabase.from('trips').select('*', { count: 'exact', head: true }),
                 supabase.from('trips').select('created_at, price_per_seat').eq('status', 'completed').or('completion_method.is.null,completion_method.neq.SYSTEM_AUTO'),
                 supabase.from('ride_payments').select('commission_amount, driver_amount')
@@ -126,6 +126,7 @@ function Dashboard() {
     }, [fetchData]);
 
     useRealtime('trips', fetchData);
+    useRealtime('drivers', fetchData);
 
     const containerVariants = {
         hidden: { opacity: 0 },

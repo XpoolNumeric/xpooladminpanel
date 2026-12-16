@@ -14,6 +14,7 @@ import StaffAuditLogsSection from './StaffAuditLogsSection';
 import AuthSettingsSection from './AuthSettingsSection';
 import PaymentMonitoringSection from './PaymentMonitoringSection';
 import NearbySettingsSection from './NearbySettingsSection';
+import VehicleAccessSection from './VehicleAccessSection';
 import { useStaffAuth } from '../context/StaffAuthContext';
 
 // ─── Default Tier Data (mirrors calculate-fare edge function) ────────────────
@@ -264,6 +265,18 @@ function Settings() {
                             Authentication Settings
                         </button>
                         <button
+                            onClick={() => setActiveTab('vehicles')}
+                            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shrink-0 ${
+                                activeTab === 'vehicles'
+                                    ? 'bg-[#FFC107] text-[#0f172a] shadow-md shadow-amber-500/20'
+                                    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+                            }`}
+                            data-testid="tab-vehicle-access"
+                        >
+                            <Car size={15} />
+                            Vehicle Access Management
+                        </button>
+                        <button
                             onClick={() => setActiveTab('nearby')}
                             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shrink-0 ${
                                 activeTab === 'nearby'
@@ -304,6 +317,9 @@ function Settings() {
 
                     {/* ── Tab Content: Authentication Settings ─────────── */}
                     {activeTab === 'auth' && <AuthSettingsSection />}
+
+                    {/* ── Tab Content: Vehicle Access Management ──────── */}
+                    {activeTab === 'vehicles' && <VehicleAccessSection />}
 
                     {/* ── Tab Content: Nearby Rides & Requests ──────────── */}
                     {activeTab === 'nearby' && <NearbySettingsSection />}

@@ -28,8 +28,11 @@ export const useRealtime = (table, onUpdate, options = {}) => {
 
     useEffect(() => {
         if (!table) return;
+        let isUnmounted = false;
+        let retryTimer = null;
 
         const subscribe = () => {
+            if (isUnmounted) return;
             // Clean up previous channel if any
             if (channelRef.current) {
                 supabase.removeChannel(channelRef.current);
@@ -41,12 +44,13 @@ export const useRealtime = (table, onUpdate, options = {}) => {
                     'postgres_changes',
                     { event, schema: 'public', table },
                     (payload) => {
-                        if (callbackRef.current) {
+                        if (!isUnmounted && callbackRef.current) {
                             callbackRef.current(payload);
                         }
                     }
                 )
                 .subscribe((status) => {
+                    if (isUnmounted) return;
                     if (status === 'SUBSCRIBED') {
                         retryCountRef.current = 0; // Reset on success
                     }
@@ -57,7 +61,7 @@ export const useRealtime = (table, onUpdate, options = {}) => {
                             const delay = Math.min(1000 * Math.pow(2, retryCountRef.current), 10000);
                             retryCountRef.current += 1;
                             console.log(`[Realtime] Retrying ${table} in ${delay}ms (attempt ${retryCountRef.current}/${maxRetries})`);
-                            setTimeout(subscribe, delay);
+                            retryTimer = setTimeout(subscribe, delay);
                         } else {
                             console.error(`[Realtime] Max retries reached for ${table}`);
                         }
@@ -70,6 +74,10 @@ export const useRealtime = (table, onUpdate, options = {}) => {
         subscribe();
 
         return () => {
+            isUnmounted = true;
+            if (retryTimer) {
+                clearTimeout(retryTimer);
+            }
             if (channelRef.current) {
                 supabase.removeChannel(channelRef.current);
                 channelRef.current = null;

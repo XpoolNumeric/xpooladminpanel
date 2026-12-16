@@ -1,12 +1,17 @@
 import React, { useEffect, useState, memo, useMemo } from 'react';
 import { supabase } from '../supabaseClient';
 import { useNavigate } from 'react-router-dom';
-import { Loader2, Car, ChevronRight, ShieldAlert, Check, Search, Filter, CheckCircle, Clock, XCircle, FileText, ShieldCheck } from 'lucide-react';
+import { Loader2, Car, ChevronRight, ShieldAlert, Check, Search, Filter, CheckCircle, Clock, XCircle, FileText, ShieldCheck, RefreshCw, AlertTriangle } from 'lucide-react';
 import { motion, useReducedMotion, AnimatePresence } from 'framer-motion';
 import Sidebar from './Sidebar';
 import { useRealtime } from '../hooks/useRealtime';
 import { formatPhoneDisplay } from '../lib/identityUtils';
 import { cn } from '../lib/utils';
+import {
+    resolveDriverVerificationStatus,
+    isResubmittedPendingDriver,
+    filterAndCountDrivers,
+} from '../lib/driverStatusUtils';
 
 // Global Styles
 const GlobalStyles = () => (
@@ -88,9 +93,10 @@ function PendingDrivers() {
     const [isSyncing, setIsSyncing] = useState(false);
     const [lastSynced, setLastSynced] = useState(new Date());
     const [sidebarOpen, setSidebarOpen] = useState(typeof window !== 'undefined' ? window.innerWidth >= 1024 : false);
-    const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'pending' | 'approved' | 'rejected'
+    const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'pending' | 'approved' | 'rejected' | 'suspended'
     const [searchQuery, setSearchQuery] = useState('');
     const [vehicleFilter, setVehicleFilter] = useState('all');
+    const [fetchError, setFetchError] = useState(null);
     const navigate = useNavigate();
 
     const fetchAllDrivers = async (showLoading = true) => {
@@ -100,15 +106,27 @@ function PendingDrivers() {
         try {
             const { data, error } = await supabase
                 .from('drivers')
-                .select('id, full_name, vehicle_type, vehicle_number, created_at, phone, email, status, dl_number, aadhaar_pan_number, profile_photo_url')
+                .select(
+                    'id, user_id, full_name, vehicle_type, vehicle_number, created_at, updated_at, phone, email, status, verification_status, availability_status, rejection_reason, dl_number, aadhaar_pan_number, profile_photo_url, dl_front_url, dl_back_url, rc_front_url, rc_back_url, aadhaar_pan_front_url, aadhaar_pan_back_url, insurance_url'
+                )
+                .order('updated_at', { ascending: false, nullsFirst: false })
                 .order('created_at', { ascending: false });
 
             if (error) {
-                console.error("Error fetching drivers:", error);
+                console.error('[AdminPendingDrivers] Failed fetching driver verification records:', {
+                    message: error.message,
+                    code: error.code,
+                    details: error.details,
+                });
+                setFetchError(error.message || 'Unable to load driver applications. Check admin permissions or network.');
             } else {
+                setFetchError(null);
                 setDrivers(data || []);
                 setLastSynced(new Date());
             }
+        } catch (err) {
+            console.error('[AdminPendingDrivers] Unexpected exception fetching drivers:', err);
+            setFetchError(err?.message || 'Unexpected error while loading driver applications.');
         } finally {
             setLoading(false);
             setIsSyncing(false);
@@ -122,44 +140,21 @@ function PendingDrivers() {
             fetchAllDrivers(false);
         }, 15000);
 
-        return () => clearInterval(interval);
+        const handleFocusSync = () => fetchAllDrivers(false);
+        window.addEventListener('focus', handleFocusSync);
+
+        return () => {
+            clearInterval(interval);
+            window.removeEventListener('focus', handleFocusSync);
+        };
     }, []);
 
     useRealtime('drivers', () => fetchAllDrivers(false));
 
-    const counts = useMemo(() => {
-        return {
-            all: drivers.length,
-            pending: drivers.filter(d => d.status === 'pending').length,
-            approved: drivers.filter(d => d.status === 'approved').length,
-            rejected: drivers.filter(d => d.status === 'rejected').length,
-        };
-    }, [drivers]);
-
-    const filteredDrivers = useMemo(() => {
-        return drivers.filter(d => {
-            // Status tab filter
-            if (statusFilter !== 'all' && d.status !== statusFilter) {
-                return false;
-            }
-            // Vehicle filter
-            if (vehicleFilter !== 'all' && d.vehicle_type?.toLowerCase() !== vehicleFilter.toLowerCase()) {
-                return false;
-            }
-            // Search filter
-            if (searchQuery.trim()) {
-                const q = searchQuery.toLowerCase().trim();
-                const name = (d.full_name || '').toLowerCase();
-                const phone = String(d.phone || d.phone_number || '');
-                const veh = (d.vehicle_number || '').toLowerCase();
-                const email = (d.email || '').toLowerCase();
-                if (!name.includes(q) && !phone.includes(q) && !veh.includes(q) && !email.includes(q)) {
-                    return false;
-                }
-            }
-            return true;
-        });
-    }, [drivers, statusFilter, vehicleFilter, searchQuery]);
+    const { counts, filteredDrivers } = useMemo(
+        () => filterAndCountDrivers(drivers, { statusFilter, vehicleFilter, searchQuery }),
+        [drivers, statusFilter, vehicleFilter, searchQuery],
+    );
 
     const containerVariants = {
         hidden: { opacity: 0 },
@@ -186,6 +181,13 @@ function PendingDrivers() {
                     dot: 'bg-red-500',
                     label: 'Rejected',
                     icon: XCircle
+                };
+            case 'suspended':
+                return {
+                    bg: 'bg-slate-100 text-slate-700 border-slate-300',
+                    dot: 'bg-slate-500',
+                    label: 'Suspended',
+                    icon: ShieldAlert
                 };
             default:
                 return {
@@ -221,14 +223,26 @@ function PendingDrivers() {
                             </p>
                         </div>
 
-                        <div className="flex items-center gap-3 bg-white/70 backdrop-blur-md px-4 py-2 rounded-2xl border border-white/80 shadow-sm self-start">
-                            <div className={`w-2.5 h-2.5 rounded-full ${isSyncing ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`} />
-                            <span className="text-xs font-bold text-gray-600 uppercase tracking-widest flex items-center gap-2">
-                                {isSyncing ? 'Syncing...' : 'Live Sync'}
-                                <span className="text-gray-400 font-medium normal-case">
-                                    {lastSynced.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                        <div className="flex items-center gap-2 self-start flex-wrap">
+                            <div className="flex items-center gap-3 bg-white/70 backdrop-blur-md px-4 py-2 rounded-2xl border border-white/80 shadow-sm">
+                                <div className={`w-2.5 h-2.5 rounded-full ${isSyncing ? 'bg-amber-500 animate-pulse' : fetchError ? 'bg-red-500' : 'bg-emerald-500'}`} />
+                                <span className="text-xs font-bold text-gray-600 uppercase tracking-widest flex items-center gap-2">
+                                    {isSyncing ? 'Syncing...' : fetchError ? 'Sync Error' : 'Live Sync'}
+                                    <span className="text-gray-400 font-medium normal-case">
+                                        {lastSynced.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                                    </span>
                                 </span>
-                            </span>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => fetchAllDrivers(false)}
+                                disabled={isSyncing}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-white/80 hover:bg-white border border-gray-200/80 text-xs font-bold text-gray-700 shadow-xs transition-all disabled:opacity-60"
+                                title="Refresh driver queue now"
+                            >
+                                <RefreshCw size={13} className={isSyncing ? 'animate-spin' : ''} />
+                                <span>Sync Now</span>
+                            </button>
                         </div>
                     </motion.div>
 
@@ -298,6 +312,24 @@ function PendingDrivers() {
                                     {counts.rejected}
                                 </span>
                             </button>
+
+                            {counts.suspended > 0 && (
+                                <button
+                                    onClick={() => setStatusFilter('suspended')}
+                                    className={cn(
+                                        "px-4 py-2 rounded-xl text-xs font-extrabold tracking-wide transition-all flex items-center gap-2",
+                                        statusFilter === 'suspended'
+                                            ? "bg-slate-700 text-white shadow-md shadow-slate-700/20"
+                                            : "bg-white/80 text-slate-700 hover:bg-slate-50 border border-slate-200/60"
+                                    )}
+                                >
+                                    <ShieldAlert size={14} />
+                                    <span>Suspended</span>
+                                    <span className={cn("px-2 py-0.5 rounded-full text-[10px]", statusFilter === 'suspended' ? "bg-white/20 text-white" : "bg-slate-100 text-slate-800")}>
+                                        {counts.suspended}
+                                    </span>
+                                </button>
+                            )}
                         </div>
 
                         {/* Search Bar & Vehicle Filters */}
@@ -333,10 +365,32 @@ function PendingDrivers() {
                         </div>
                     </div>
 
+                    {fetchError && (
+                        <div className="mb-6 rounded-2xl border border-red-200 bg-red-50/90 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="flex items-start gap-3">
+                                <AlertTriangle size={20} className="text-red-600 shrink-0 mt-0.5" />
+                                <div>
+                                    <p className="text-sm font-bold text-red-900">Failed to sync driver verification records</p>
+                                    <p className="text-xs text-red-700 mt-0.5">{fetchError}</p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => fetchAllDrivers(true)}
+                                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shrink-0"
+                            >
+                                Retry Sync
+                            </button>
+                        </div>
+                    )}
+
                     {/* Results Counter */}
-                    <div className="flex items-center justify-between mb-6 px-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-6 px-1">
                         <div className="flex items-center gap-2 text-sm font-bold text-gray-700">
                             <span>Showing {filteredDrivers.length} of {drivers.length} drivers</span>
+                            <span className="text-xs font-semibold text-gray-500">
+                                ({statusFilter === 'all' ? 'All statuses' : `${statusFilter} filter`}{vehicleFilter !== 'all' ? ` · ${vehicleFilter}` : ''})
+                            </span>
                         </div>
                     </div>
 
@@ -361,15 +415,23 @@ function PendingDrivers() {
                             <p className="text-gray-500 max-w-sm font-medium text-sm mb-6">
                                 {searchQuery.trim()
                                     ? `No drivers matched "${searchQuery}". Try a different name, phone, or vehicle number.`
-                                    : `There are currently no drivers in the "${statusFilter}" queue.`
+                                    : vehicleFilter !== 'all'
+                                        ? `No ${vehicleFilter} drivers found in ${statusFilter === 'all' ? 'the directory' : `the "${statusFilter}" queue`}.`
+                                        : statusFilter === 'all'
+                                            ? 'No driver records are currently available.'
+                                            : `There are currently no drivers in the "${statusFilter}" queue.`
                                 }
                             </p>
-                            {statusFilter !== 'all' && (
+                            {(statusFilter !== 'all' || vehicleFilter !== 'all' || searchQuery.trim()) && (
                                 <button
-                                    onClick={() => setStatusFilter('all')}
+                                    onClick={() => {
+                                        setStatusFilter('all');
+                                        setVehicleFilter('all');
+                                        setSearchQuery('');
+                                    }}
                                     className="px-5 py-2.5 rounded-xl font-bold text-sm bg-gray-900 text-white hover:bg-black transition-colors shadow-sm"
                                 >
-                                    View All Drivers
+                                    {statusFilter !== 'all' ? 'View All Drivers' : 'Reset Filters'}
                                 </button>
                             )}
                         </motion.div>
@@ -382,8 +444,10 @@ function PendingDrivers() {
                         >
                             <AnimatePresence mode="popLayout">
                                 {filteredDrivers.map(driver => {
-                                    const pill = getStatusPill(driver.status);
+                                    const effectiveStatus = resolveDriverVerificationStatus(driver);
+                                    const pill = getStatusPill(effectiveStatus);
                                     const PillIcon = pill.icon;
+                                    const isResubmitted = isResubmittedPendingDriver(driver);
 
                                     return (
                                         <motion.div
@@ -403,12 +467,19 @@ function PendingDrivers() {
                                                     </div>
 
                                                     <div className="flex flex-col items-end gap-1">
-                                                        <span className={cn("px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider border flex items-center gap-1.5 shadow-2xs", pill.bg)}>
-                                                            <PillIcon size={12} />
-                                                            {pill.label}
-                                                        </span>
+                                                        <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                                                            {isResubmitted && (
+                                                                <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                                                    Resubmitted
+                                                                </span>
+                                                            )}
+                                                            <span className={cn("px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider border flex items-center gap-1.5 shadow-2xs", pill.bg)}>
+                                                                <PillIcon size={12} />
+                                                                {pill.label}
+                                                            </span>
+                                                        </div>
                                                         <span className="text-[10px] text-gray-400 font-semibold">
-                                                            {driver.created_at ? new Date(driver.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'Unknown date'}
+                                                            {(driver.updated_at || driver.created_at) ? new Date(driver.updated_at || driver.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'Unknown date'}
                                                         </span>
                                                     </div>
                                                 </div>

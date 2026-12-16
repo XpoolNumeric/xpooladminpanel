@@ -9,13 +9,15 @@ import {
 import DriverVerificationDashboard from './verification/DriverVerificationDashboard';
 import DriverDataExportPanel from './verification/DriverDataExportPanel';
 import { useStaffAuth } from '../context/StaffAuthContext';
-import { ArrowLeft, Check, X, Loader2, FileText, Smartphone, Mail, Calendar, Briefcase, MapPin, ZoomIn, Car, FileCheck, Info, Search, Clock, Power, Bell, Edit2, Save, User, Zap, ShieldCheck, AlertTriangle, ExternalLink, RefreshCw, Eye, FolderArchive } from 'lucide-react';
+import { ArrowLeft, Check, X, Loader2, FileText, Smartphone, Mail, Calendar, Briefcase, MapPin, ZoomIn, FileCheck, Info, Search, Clock, Power, Bell, Edit2, Save, User, Zap, ShieldCheck, AlertTriangle, ExternalLink, RefreshCw, Eye, FolderArchive } from 'lucide-react';
+import { getVehicleAsset } from '../assets/vehicles';
 import toast from 'react-hot-toast';
 import Sidebar from './Sidebar';
 import { motion, useReducedMotion, AnimatePresence } from 'framer-motion';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { getContactEmail, formatPhoneDisplay } from '../lib/identityUtils';
+import { resolveDriverVerificationStatus } from '../lib/driverStatusUtils';
 
 function cn(...inputs) {
     return twMerge(clsx(inputs));
@@ -36,7 +38,7 @@ const extractStoragePath = (rawPath, folder) => {
     clean = clean.split('?')[0].replace(/^\/+/, '');
     try {
         clean = decodeURIComponent(clean);
-    } catch (e) {}
+    } catch (e) { }
     return clean;
 };
 
@@ -377,9 +379,9 @@ function DriverReview() {
             }
 
             if (!rpcSuccess) {
-                const { error } = await supabase.from('drivers').update({ 
+                const { error } = await supabase.from('drivers').update({
                     status: newStatus,
-                    verification_status: newStatus 
+                    verification_status: newStatus
                 }).eq('id', id);
                 if (error) throw error;
             }
@@ -470,7 +472,9 @@ function DriverReview() {
         }
     };
 
-    const StatusIcon = getStatusTheme(driver.status).icon;
+    const effectiveStatus = resolveDriverVerificationStatus(driver);
+    const StatusIcon = getStatusTheme(effectiveStatus).icon;
+    const priorRejectionFeedback = driver.previous_rejection_reason || driver.rejection_reason;
 
     return (
         <div className="dashboard-container inter-font bg-gray-50/50" style={{ minHeight: '100vh', position: 'relative', background: "linear-gradient(160deg, #fffbeb 0%, #fef9e7 45%, #fffdf5 100%)" }}>
@@ -553,7 +557,7 @@ function DriverReview() {
                                         </div>
                                         <div className={cn(
                                             "absolute bottom-0 right-2 w-7 h-7 rounded-full border-2 border-white flex items-center justify-center bg-white shadow-sm",
-                                            getStatusTheme(driver.status).text
+                                            getStatusTheme(effectiveStatus).text
                                         )}>
                                             <StatusIcon size={14} />
                                         </div>
@@ -572,15 +576,26 @@ function DriverReview() {
 
                                     <span className={cn(
                                         "px-4 py-1.5 rounded-full text-sm font-bold uppercase tracking-widest border shadow-xs",
-                                        getStatusTheme(driver.status).bg,
-                                        getStatusTheme(driver.status).text,
-                                        getStatusTheme(driver.status).border
+                                        getStatusTheme(effectiveStatus).bg,
+                                        getStatusTheme(effectiveStatus).text,
+                                        getStatusTheme(effectiveStatus).border
                                     )}>
-                                        {driver.status}
+                                        {effectiveStatus}
                                     </span>
+
+                                    {effectiveStatus === 'pending' && priorRejectionFeedback && (
+                                        <div className="mt-4 w-full rounded-2xl border border-amber-200 bg-amber-50/80 p-3 text-left">
+                                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 block mb-1">
+                                                Previous Rejection Feedback (Resubmitted)
+                                            </span>
+                                            <p className="text-xs text-amber-950 leading-relaxed">
+                                                {priorRejectionFeedback}
+                                            </p>
+                                        </div>
+                                    )}
                                 </div>
 
-                                {driver.status === 'pending' && !isEditing && (
+                                {effectiveStatus === 'pending' && !isEditing && (
                                     <div className="p-4 bg-white/40 border-t border-gray-100/50 flex gap-3">
                                         <button
                                             onClick={() => openConfirmModal('rejected')}
@@ -597,7 +612,7 @@ function DriverReview() {
                                     </div>
                                 )}
 
-                                {driver.status === 'approved' && !isEditing && (
+                                {effectiveStatus === 'approved' && !isEditing && (
                                     <div className="p-4 bg-white/40 border-t border-gray-100/50 flex gap-3">
                                         <button
                                             onClick={() => openConfirmModal('rejected')}
@@ -608,7 +623,7 @@ function DriverReview() {
                                     </div>
                                 )}
 
-                                {driver.status === 'rejected' && !isEditing && (
+                                {effectiveStatus === 'rejected' && !isEditing && (
                                     <div className="p-4 bg-white/40 border-t border-gray-100/50 flex gap-3">
                                         <button
                                             onClick={() => openConfirmModal('approved')}
@@ -640,7 +655,15 @@ function DriverReview() {
                         <div className="w-full md:w-2/3 flex flex-col gap-6">
                             <motion.div variants={itemVariants} className="glass-card rounded-[2rem] p-6 lg:p-8 border border-white">
                                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-                                    <h3 className="font-bold text-gray-900 flex items-center gap-2 text-lg"><Car size={24} className="text-amber-500" /> Vehicle Information</h3>
+                                    <h3 className="font-bold text-gray-900 flex items-center gap-2.5 text-lg">
+                                        <img
+                                            src={getVehicleAsset(driver.vehicle_type).src}
+                                            alt={getVehicleAsset(driver.vehicle_type).alt}
+                                            className="w-10 h-7 object-contain block shrink-0"
+                                            draggable={false}
+                                        />
+                                        <span>Vehicle Information</span>
+                                    </h3>
                                     <div className="flex items-center gap-2 bg-white px-4 py-2 rounded-xl shadow-sm border border-gray-100">
                                         {isEditing ? (
                                             <div className="flex gap-2">
