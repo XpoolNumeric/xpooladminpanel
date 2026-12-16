@@ -49,6 +49,10 @@ interface BroadcastRecord {
     total_tokens: number;
     delivered_count: number;
     failed_count: number;
+    permanent_failed_count?: number;
+    retryable_failed_count?: number;
+    invalidated_tokens_count?: number;
+    pending_count?: number;
     error_summary: string | null;
     last_error?: string | null;
     started_at?: string | null;
@@ -59,6 +63,32 @@ interface BroadcastRecord {
     next_retry_at?: string | null;
     sent_at: string | null;
     created_at: string;
+}
+
+function formatHumanDeliveryError(record: Pick<BroadcastRecord, 'last_error' | 'error_summary' | 'failed_count' | 'invalidated_tokens_count'>): string | null {
+    const raw = (record.last_error || record.error_summary || '').trim();
+    if (!raw) return null;
+
+    // Never show raw JSON walls from Firebase API responses
+    if (raw.startsWith('{') || raw.includes('type.googleapis.com/google.firebase.fcm') || raw.includes('"errorCode"')) {
+        const upper = raw.toUpperCase();
+        const count = record.invalidated_tokens_count || record.failed_count || 1;
+        const noun = count === 1 ? 'device skipped' : 'devices skipped';
+        if (upper.includes('UNREGISTER') || upper.includes('NOT_FOUND')) {
+            return `${count} ${noun} — FCM registration expired or unregistered (auto-deactivated).`;
+        }
+        if (upper.includes('QUOTA_EXCEEDED')) {
+            return 'Firebase delivery quota reached — eligible retries scheduled automatically.';
+        }
+        if (upper.includes('THIRD_PARTY_AUTH') || upper.includes('PERMISSION_DENIED') || upper.includes('UNAUTHENTICATED')) {
+            return 'Firebase authentication or IAM permission error — check server credentials.';
+        }
+        if (upper.includes('INVALID_ARGUMENT')) {
+            return `${count} ${noun} — invalid FCM payload or token format.`;
+        }
+        return `${count} ${noun} — Firebase rejected delivery.`;
+    }
+    return raw;
 }
 
 interface SchedulerRunRecord {
@@ -1505,11 +1535,14 @@ const PushNotifications = () => {
                                                                         Attempt {item.attempt_count}/{item.max_attempts || 3}
                                                                     </span>
                                                                 )}
-                                                                {(item.last_error || item.error_summary) && (
-                                                                    <span className="text-[10px] text-red-500 max-w-[160px] truncate" title={item.last_error || item.error_summary || ''}>
-                                                                        {item.last_error || item.error_summary}
-                                                                    </span>
-                                                                )}
+                                                                {(item.last_error || item.error_summary) && (() => {
+                                                                    const readableErr = formatHumanDeliveryError(item);
+                                                                    return readableErr ? (
+                                                                        <span className="text-[10px] text-red-500 max-w-[190px] truncate" title={readableErr}>
+                                                                            {readableErr}
+                                                                        </span>
+                                                                    ) : null;
+                                                                })()}
                                                             </div>
                                                         </td>
                                                         <td className="py-3 px-3 whitespace-nowrap">
@@ -1729,7 +1762,7 @@ const PushNotifications = () => {
                                     <div className="text-sm font-black text-gray-900">{previewBroadcast.total_recipients}</div>
                                 </div>
                                 <div className="bg-gray-50 p-2.5 rounded-xl">
-                                    <div className="text-[10px] text-gray-400 font-bold uppercase">Tokens</div>
+                                    <div className="text-[10px] text-gray-400 font-bold uppercase">Active Tokens</div>
                                     <div className="text-sm font-black text-gray-900">{previewBroadcast.total_tokens}</div>
                                 </div>
                                 <div className="bg-emerald-50 p-2.5 rounded-xl">
@@ -1737,14 +1770,31 @@ const PushNotifications = () => {
                                     <div className="text-sm font-black text-emerald-700">{previewBroadcast.delivered_count}</div>
                                 </div>
                                 <div className="bg-red-50 p-2.5 rounded-xl">
-                                    <div className="text-[10px] text-red-500 font-bold uppercase">Failed</div>
-                                    <div className="text-sm font-black text-red-700">{previewBroadcast.failed_count}</div>
+                                    <div className="text-[10px] text-red-500 font-bold uppercase">Perm. Failed</div>
+                                    <div className="text-sm font-black text-red-700">
+                                        {previewBroadcast.permanent_failed_count ?? previewBroadcast.failed_count}
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2 text-center mt-2">
+                                <div className="bg-amber-50/70 p-2 rounded-xl border border-amber-100">
+                                    <div className="text-[9px] text-amber-700 font-bold uppercase">Retryable Fail</div>
+                                    <div className="text-xs font-black text-amber-800">{previewBroadcast.retryable_failed_count ?? 0}</div>
+                                </div>
+                                <div className="bg-gray-50 p-2 rounded-xl border border-gray-100">
+                                    <div className="text-[9px] text-gray-500 font-bold uppercase">Invalidated Tokens</div>
+                                    <div className="text-xs font-black text-gray-800">{previewBroadcast.invalidated_tokens_count ?? 0}</div>
+                                </div>
+                                <div className="bg-indigo-50/70 p-2 rounded-xl border border-indigo-100">
+                                    <div className="text-[9px] text-indigo-700 font-bold uppercase">Pending</div>
+                                    <div className="text-xs font-black text-indigo-800">{previewBroadcast.pending_count ?? 0}</div>
                                 </div>
                             </div>
 
                             {(previewBroadcast.last_error || previewBroadcast.error_summary) && (
-                                <p className="mt-3 text-[11px] text-red-600 bg-red-50 border border-red-100 rounded-lg p-2">
-                                    Last delivery error: {previewBroadcast.last_error || previewBroadcast.error_summary}
+                                <p className="mt-3 text-[11px] text-red-700 bg-red-50 border border-red-100 rounded-lg p-2.5 font-medium">
+                                    {formatHumanDeliveryError(previewBroadcast)}
                                 </p>
                             )}
 
