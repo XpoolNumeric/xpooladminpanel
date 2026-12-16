@@ -18,6 +18,13 @@ import {
     UploadedNotificationMedia,
 } from '../utils/notificationImageHelper';
 import { generatePushCopyWithOpenRouter } from '../utils/adminAiService';
+import {
+    parseIstDateTimeInputToUtcIso,
+    getIstDateTimeInputValue,
+    formatIstTimestamp,
+    formatScheduleCountdown,
+    formatDurationMs,
+} from '../utils/istTime';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type NotificationType = 'info' | 'success' | 'alert';
@@ -37,14 +44,67 @@ interface BroadcastRecord {
     image_path: string | null;
     deep_link: string | null;
     scheduled_for: string | null;
-    status: 'draft' | 'scheduled' | 'sending' | 'sent' | 'partial' | 'failed' | 'cancelled';
+    status: 'draft' | 'scheduled' | 'processing' | 'sending' | 'sent' | 'partial' | 'failed' | 'cancelled';
     total_recipients: number;
     total_tokens: number;
     delivered_count: number;
     failed_count: number;
     error_summary: string | null;
+    last_error?: string | null;
+    started_at?: string | null;
+    completed_at?: string | null;
+    last_attempt_at?: string | null;
+    attempt_count?: number;
+    max_attempts?: number;
+    next_retry_at?: string | null;
     sent_at: string | null;
     created_at: string;
+}
+
+interface SchedulerRunRecord {
+    id: string;
+    trigger_source: string;
+    started_at: string;
+    completed_at: string | null;
+    duration_ms: number | null;
+    status: string;
+    recovered_stale_count: number;
+    due_found_count: number;
+    dispatched_count: number;
+    failed_count: number;
+    error_message: string | null;
+}
+
+interface SchedulerHealthState {
+    health_status: 'active' | 'delayed' | 'failed';
+    reason: string;
+    cron_active: boolean;
+    cron_schedule: string;
+    last_worker_run_at: string | null;
+    last_worker_status: string | null;
+    last_worker_duration_ms: number | null;
+    last_worker_error: string | null;
+    overdue_count: number;
+    stuck_count: number;
+    retry_pending_count: number;
+    recent_runs: SchedulerRunRecord[];
+}
+
+interface CampaignExecutionLog {
+    id: string;
+    attempt_number: number;
+    trigger_source: string;
+    status: string;
+    started_at: string;
+    completed_at: string | null;
+    duration_ms: number | null;
+    total_recipients: number;
+    total_tokens: number;
+    delivered_count: number;
+    failed_count: number;
+    purged_count: number;
+    error_details: string | null;
+    next_retry_at: string | null;
 }
 
 interface QuickTemplate {
@@ -99,7 +159,8 @@ const STATUS_STYLE: Record<string, string> = {
     sent: 'bg-emerald-100 text-emerald-800 border-emerald-200',
     partial: 'bg-amber-100 text-amber-800 border-amber-200',
     scheduled: 'bg-indigo-100 text-indigo-800 border-indigo-200',
-    sending: 'bg-sky-100 text-sky-800 border-sky-200',
+    processing: 'bg-sky-100 text-sky-800 border-sky-200 animate-pulse',
+    sending: 'bg-sky-100 text-sky-800 border-sky-200 animate-pulse',
     failed: 'bg-red-100 text-red-700 border-red-200',
     cancelled: 'bg-gray-100 text-gray-500 border-gray-200',
     draft: 'bg-gray-100 text-gray-700 border-gray-200',
@@ -160,13 +221,17 @@ const PushNotifications = () => {
     } | null>(null);
     const idempotencyKeyRef = useRef<string | null>(null);
 
-    // History state
+    // History & scheduler telemetry state
     const [history, setHistory] = useState<BroadcastRecord[]>([]);
     const [historyLoading, setHistoryLoading] = useState(false);
     const [historySearch, setHistorySearch] = useState('');
     const [statusFilter, setStatusFilter] = useState<string>('all');
     const [previewBroadcast, setPreviewBroadcast] = useState<BroadcastRecord | null>(null);
+    const [previewLogs, setPreviewLogs] = useState<CampaignExecutionLog[]>([]);
     const [processingActionId, setProcessingActionId] = useState<string | null>(null);
+    const [schedulerHealth, setSchedulerHealth] = useState<SchedulerHealthState | null>(null);
+    const [showSchedulerLogs, setShowSchedulerLogs] = useState(false);
+    const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
 
     const isTitleValid = title.length <= TITLE_MAX;
     const isMessageValid = message.length <= MESSAGE_MAX;
@@ -201,6 +266,17 @@ const PushNotifications = () => {
         }
     }, [target]);
 
+    const fetchSchedulerHealth = useCallback(async () => {
+        try {
+            const { data, error } = await supabase.rpc('get_broadcast_scheduler_health');
+            if (!error && data) {
+                setSchedulerHealth(data as SchedulerHealthState);
+            }
+        } catch {
+            // Non-blocking telemetry
+        }
+    }, []);
+
     const fetchBroadcastHistory = useCallback(async () => {
         setHistoryLoading(true);
         try {
@@ -217,7 +293,8 @@ const PushNotifications = () => {
         } finally {
             setHistoryLoading(false);
         }
-    }, []);
+        await fetchSchedulerHealth();
+    }, [fetchSchedulerHealth]);
 
     useEffect(() => {
         fetchAudienceCount();
@@ -226,6 +303,40 @@ const PushNotifications = () => {
     useEffect(() => {
         fetchBroadcastHistory();
     }, [fetchBroadcastHistory]);
+
+    useEffect(() => {
+        if (activeTab !== 'history') return undefined;
+        const clockTimer = setInterval(() => setNowTickMs(Date.now()), 10_000);
+        const pollTimer = setInterval(() => {
+            fetchBroadcastHistory();
+        }, 25_000);
+        return () => {
+            clearInterval(clockTimer);
+            clearInterval(pollTimer);
+        };
+    }, [activeTab, fetchBroadcastHistory]);
+
+    useEffect(() => {
+        if (!previewBroadcast?.id) {
+            setPreviewLogs([]);
+            return;
+        }
+        let cancelled = false;
+        (async () => {
+            const { data, error } = await supabase
+                .from('broadcast_execution_logs')
+                .select('*')
+                .eq('broadcast_id', previewBroadcast.id)
+                .order('attempt_number', { ascending: false })
+                .limit(10);
+            if (!cancelled && !error && data) {
+                setPreviewLogs(data as CampaignExecutionLog[]);
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [previewBroadcast?.id]);
 
     // ─── Image Upload Handlers ─────────────────────────────────────────
     const handleImageSelection = useCallback(async (file: File | undefined | null) => {
@@ -370,10 +481,12 @@ const PushNotifications = () => {
         if (title.length > TITLE_MAX) { toast.error(`Title must be ${TITLE_MAX} characters or less`); return; }
         if (message.length > MESSAGE_MAX) { toast.error(`Message must be ${MESSAGE_MAX} characters or less`); return; }
 
+        let scheduledUtcIso: string | null = null;
         if (sendMode === 'schedule') {
-            const parsed = new Date(scheduledFor);
-            if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now() + 60_000) {
-                toast.error('Please select a future schedule time at least 1 minute ahead.');
+            scheduledUtcIso = parseIstDateTimeInputToUtcIso(scheduledFor);
+            const parsedMs = scheduledUtcIso ? new Date(scheduledUtcIso).getTime() : NaN;
+            if (!scheduledUtcIso || Number.isNaN(parsedMs) || parsedMs <= Date.now() + 45_000) {
+                toast.error('Please select a future IST schedule time at least 1 minute ahead.');
                 return;
             }
         }
@@ -407,7 +520,7 @@ const PushNotifications = () => {
                     imageUrl: uploadedMedia?.imageUrl || null,
                     imagePath: uploadedMedia?.imagePath || null,
                     deepLink: deepLink || 'notifications',
-                    scheduledFor: sendMode === 'schedule' ? new Date(scheduledFor).toISOString() : null,
+                    scheduledFor: sendMode === 'schedule' ? scheduledUtcIso : null,
                 },
             });
 
@@ -534,9 +647,10 @@ const PushNotifications = () => {
     const analytics = useMemo(() => {
         const total = history.length;
         const scheduled = history.filter((h) => h.status === 'scheduled').length;
+        const retryPending = history.filter((h) => h.status === 'failed' && Boolean(h.next_retry_at)).length;
         const delivered = history.reduce((acc, h) => acc + (h.delivered_count || 0), 0);
         const withImages = history.filter((h) => Boolean(h.image_url)).length;
-        return { total, scheduled, delivered, withImages };
+        return { total, scheduled, retryPending, delivered, withImages };
     }, [history]);
 
     const filteredHistory = useMemo(() => {
@@ -995,12 +1109,19 @@ const PushNotifications = () => {
                                                 </div>
 
                                                 {sendMode === 'schedule' && (
-                                                    <input
-                                                        type="datetime-local"
-                                                        value={scheduledFor}
-                                                        onChange={(e) => setScheduledFor(e.target.value)}
-                                                        className="text-xs border border-gray-200 rounded-lg px-2.5 py-1.5 bg-white font-semibold text-gray-700 outline-none focus:ring-2 focus:ring-indigo-400"
-                                                    />
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <input
+                                                            type="datetime-local"
+                                                            value={scheduledFor}
+                                                            min={getIstDateTimeInputValue(1)}
+                                                            onChange={(e) => setScheduledFor(e.target.value)}
+                                                            aria-label="Schedule date and time in IST"
+                                                            className="text-xs border border-gray-200 rounded-lg px-2.5 py-1.5 bg-white font-semibold text-gray-700 outline-none focus:ring-2 focus:ring-indigo-400"
+                                                        />
+                                                        <span className="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-2 py-1 rounded-md border border-indigo-100">
+                                                            IST (Asia/Kolkata)
+                                                        </span>
+                                                    </div>
                                                 )}
                                             </div>
 
@@ -1168,6 +1289,94 @@ const PushNotifications = () => {
                     ) : (
                         /* ── Broadcast History & Delivery Analytics Tab ─── */
                         <div className="flex flex-col gap-4">
+                            {/* Live Backend Scheduler Health Banner */}
+                            {schedulerHealth && (
+                                <div className="bg-white rounded-2xl border border-gray-100 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+                                    <div className="flex items-center gap-3 min-w-0">
+                                        <span
+                                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase border ${
+                                                schedulerHealth.health_status === 'active'
+                                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                    : schedulerHealth.health_status === 'delayed'
+                                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                                    : 'bg-red-50 text-red-700 border-red-200'
+                                            }`}
+                                        >
+                                            <span
+                                                className={`w-2 h-2 rounded-full ${
+                                                    schedulerHealth.health_status === 'active'
+                                                        ? 'bg-emerald-500 animate-pulse'
+                                                        : schedulerHealth.health_status === 'delayed'
+                                                        ? 'bg-amber-500'
+                                                        : 'bg-red-500'
+                                                }`}
+                                            />
+                                            Auto-Scheduler: {schedulerHealth.health_status}
+                                        </span>
+                                        <div className="text-xs text-gray-600 truncate">
+                                            <span className="font-semibold text-gray-800">{schedulerHealth.reason}</span>
+                                            {schedulerHealth.last_worker_run_at && (
+                                                <span className="text-gray-400 ml-2">
+                                                    • Last tick: {formatIstTimestamp(schedulerHealth.last_worker_run_at, { includeSeconds: true })}
+                                                    {schedulerHealth.last_worker_duration_ms !== null
+                                                        ? ` (${formatDurationMs(schedulerHealth.last_worker_duration_ms)})`
+                                                        : ''}
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowSchedulerLogs((prev) => !prev)}
+                                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-gray-50 hover:bg-gray-100 text-gray-700 border border-gray-200 shrink-0"
+                                    >
+                                        {showSchedulerLogs ? 'Hide Cron Logs' : `Cron Logs (${schedulerHealth.recent_runs?.length || 0})`}
+                                    </button>
+                                </div>
+                            )}
+
+                            {showSchedulerLogs && schedulerHealth?.recent_runs && (
+                                <div className="bg-white rounded-2xl border border-gray-100 p-3 shadow-sm">
+                                    <p className="text-[11px] font-extrabold text-gray-500 uppercase tracking-wider mb-2">
+                                        Recent Server Cron Executions (IST)
+                                    </p>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-52 overflow-y-auto">
+                                        {schedulerHealth.recent_runs.map((run) => (
+                                            <div
+                                                key={run.id}
+                                                className="text-[11px] bg-gray-50 rounded-xl px-3 py-2 border border-gray-100 flex items-center justify-between gap-2"
+                                            >
+                                                <div className="min-w-0">
+                                                    <span className="font-bold text-gray-800">{run.trigger_source}</span>
+                                                    <span className="text-gray-400 ml-1.5">
+                                                        {formatIstTimestamp(run.started_at, { includeSeconds: true })}
+                                                    </span>
+                                                    {run.error_message && (
+                                                        <p className="text-red-600 truncate mt-0.5">{run.error_message}</p>
+                                                    )}
+                                                </div>
+                                                <div className="text-right shrink-0">
+                                                    <span
+                                                        className={`px-1.5 py-0.5 rounded font-bold uppercase text-[9px] ${
+                                                            run.status === 'ok'
+                                                                ? 'bg-emerald-100 text-emerald-700'
+                                                                : run.status === 'partial'
+                                                                ? 'bg-amber-100 text-amber-700'
+                                                                : 'bg-red-100 text-red-700'
+                                                        }`}
+                                                    >
+                                                        {run.status}
+                                                    </span>
+                                                    <div className="text-[10px] text-gray-500 mt-0.5">
+                                                        {run.dispatched_count}/{run.due_found_count} sent • {formatDurationMs(run.duration_ms)}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
                             {/* Summary Metrics */}
                             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                                 <div className="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
@@ -1207,6 +1416,7 @@ const PushNotifications = () => {
                                             <option value="all">All Status</option>
                                             <option value="sent">Sent</option>
                                             <option value="scheduled">Scheduled</option>
+                                            <option value="processing">Processing</option>
                                             <option value="partial">Partial</option>
                                             <option value="failed">Failed</option>
                                             <option value="cancelled">Cancelled</option>
@@ -1214,7 +1424,7 @@ const PushNotifications = () => {
                                     </div>
 
                                     <div className="flex items-center gap-2">
-                                        {canManage && analytics.scheduled > 0 && (
+                                        {canManage && (analytics.scheduled > 0 || analytics.retryPending > 0) && (
                                             <button
                                                 type="button"
                                                 onClick={handleProcessDueScheduled}
@@ -1286,9 +1496,21 @@ const PushNotifications = () => {
                                                             </div>
                                                         </td>
                                                         <td className="py-3 px-3 whitespace-nowrap">
-                                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${STATUS_STYLE[item.status] || STATUS_STYLE.draft}`}>
-                                                                {item.status}
-                                                            </span>
+                                                            <div className="flex flex-col items-start gap-1">
+                                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${STATUS_STYLE[item.status] || STATUS_STYLE.draft}`}>
+                                                                    {item.status}
+                                                                </span>
+                                                                {(item.attempt_count || 0) > 0 && (
+                                                                    <span className="text-[10px] text-gray-400 font-semibold">
+                                                                        Attempt {item.attempt_count}/{item.max_attempts || 3}
+                                                                    </span>
+                                                                )}
+                                                                {(item.last_error || item.error_summary) && (
+                                                                    <span className="text-[10px] text-red-500 max-w-[160px] truncate" title={item.last_error || item.error_summary || ''}>
+                                                                        {item.last_error || item.error_summary}
+                                                                    </span>
+                                                                )}
+                                                            </div>
                                                         </td>
                                                         <td className="py-3 px-3 whitespace-nowrap">
                                                             <div className="text-[11px] font-semibold text-gray-700">
@@ -1301,9 +1523,37 @@ const PushNotifications = () => {
                                                             </div>
                                                         </td>
                                                         <td className="py-3 px-3 whitespace-nowrap text-[11px] text-gray-500">
-                                                            {item.status === 'scheduled' && item.scheduled_for
-                                                                ? `Sched: ${new Date(item.scheduled_for).toLocaleString()}`
-                                                                : new Date(item.sent_at || item.created_at).toLocaleString()}
+                                                            {item.status === 'scheduled' && item.scheduled_for ? (
+                                                                (() => {
+                                                                    const cd = formatScheduleCountdown(item.scheduled_for, nowTickMs);
+                                                                    return (
+                                                                        <div className="flex flex-col gap-0.5">
+                                                                            <span className="font-semibold text-gray-700">
+                                                                                {formatIstTimestamp(item.scheduled_for)}
+                                                                            </span>
+                                                                            <span className={`text-[10px] font-bold ${cd.isOverdue ? 'text-amber-600' : cd.isDue ? 'text-indigo-600' : 'text-gray-400'}`}>
+                                                                                {cd.text}
+                                                                            </span>
+                                                                        </div>
+                                                                    );
+                                                                })()
+                                                            ) : item.status === 'failed' && item.next_retry_at ? (
+                                                                <div className="flex flex-col gap-0.5">
+                                                                    <span>Attempt: {formatIstTimestamp(item.last_attempt_at || item.created_at)}</span>
+                                                                    <span className="text-[10px] font-bold text-amber-600">
+                                                                        Next retry: {formatIstTimestamp(item.next_retry_at)}
+                                                                    </span>
+                                                                </div>
+                                                            ) : (
+                                                                <div className="flex flex-col gap-0.5">
+                                                                    <span>{formatIstTimestamp(item.completed_at || item.sent_at || item.last_attempt_at || item.created_at)}</span>
+                                                                    {item.scheduled_for && (
+                                                                        <span className="text-[10px] text-gray-400">
+                                                                            Sched: {formatIstTimestamp(item.scheduled_for)}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            )}
                                                         </td>
                                                         <td className="py-3 px-4 text-right whitespace-nowrap">
                                                             <div className="inline-flex items-center gap-1.5">
@@ -1378,7 +1628,7 @@ const PushNotifications = () => {
                                     </h3>
                                     <p className="text-xs text-gray-500">
                                         {sendMode === 'schedule'
-                                            ? `Scheduled for ${new Date(scheduledFor).toLocaleString()}`
+                                            ? `Scheduled for ${formatIstTimestamp(parseIstDateTimeInputToUtcIso(scheduledFor))}`
                                             : 'Dispatches in-app & FCM push immediately'}
                                     </p>
                                 </div>
@@ -1492,10 +1742,59 @@ const PushNotifications = () => {
                                 </div>
                             </div>
 
-                            {previewBroadcast.error_summary && (
+                            {(previewBroadcast.last_error || previewBroadcast.error_summary) && (
                                 <p className="mt-3 text-[11px] text-red-600 bg-red-50 border border-red-100 rounded-lg p-2">
-                                    Last delivery error: {previewBroadcast.error_summary}
+                                    Last delivery error: {previewBroadcast.last_error || previewBroadcast.error_summary}
                                 </p>
+                            )}
+
+                            {(previewBroadcast.scheduled_for || previewBroadcast.started_at || previewBroadcast.next_retry_at) && (
+                                <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] bg-gray-50 p-2.5 rounded-xl border border-gray-100">
+                                    {previewBroadcast.scheduled_for && (
+                                        <div>
+                                            <span className="text-gray-400 font-bold uppercase text-[9px] block">Scheduled (IST)</span>
+                                            <span className="font-semibold text-gray-700">{formatIstTimestamp(previewBroadcast.scheduled_for)}</span>
+                                        </div>
+                                    )}
+                                    {(previewBroadcast.last_attempt_at || previewBroadcast.started_at) && (
+                                        <div>
+                                            <span className="text-gray-400 font-bold uppercase text-[9px] block">Last Attempt</span>
+                                            <span className="font-semibold text-gray-700">
+                                                {formatIstTimestamp(previewBroadcast.last_attempt_at || previewBroadcast.started_at, { includeSeconds: true })}
+                                            </span>
+                                        </div>
+                                    )}
+                                    {previewBroadcast.next_retry_at && (
+                                        <div>
+                                            <span className="text-amber-600 font-bold uppercase text-[9px] block">Next Retry</span>
+                                            <span className="font-semibold text-amber-700">{formatIstTimestamp(previewBroadcast.next_retry_at, { includeSeconds: true })}</span>
+                                        </div>
+                                    )}
+                                    <div>
+                                        <span className="text-gray-400 font-bold uppercase text-[9px] block">Attempts</span>
+                                        <span className="font-semibold text-gray-700">{previewBroadcast.attempt_count || 0} / {previewBroadcast.max_attempts || 3}</span>
+                                    </div>
+                                </div>
+                            )}
+
+                            {previewLogs.length > 0 && (
+                                <div className="mt-3">
+                                    <p className="text-[10px] font-extrabold text-gray-500 uppercase tracking-wider mb-1.5">
+                                        Execution Logs
+                                    </p>
+                                    <div className="space-y-1 max-h-32 overflow-y-auto">
+                                        {previewLogs.map((log) => (
+                                            <div key={log.id} className="text-[10px] bg-gray-50 rounded-lg px-2.5 py-1.5 flex items-center justify-between border border-gray-100">
+                                                <span>
+                                                    <strong>#{log.attempt_number}</strong> ({log.trigger_source}) • {formatIstTimestamp(log.started_at, { includeSeconds: true })}
+                                                </span>
+                                                <span className="font-bold text-gray-700">
+                                                    {log.status} • {log.delivered_count}/{log.total_tokens} • {formatDurationMs(log.duration_ms)}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
                             )}
                         </motion.div>
                     </motion.div>
