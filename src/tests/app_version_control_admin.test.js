@@ -164,10 +164,15 @@ describe('Admin Panel — App Version Control Center', () => {
     assert.match(edgeFn, /get_app_version_control/);
   });
 
-  it('Settings.jsx wires App Management -> Version Control tab cleanly', () => {
+  it('Settings.jsx and settingsConfig.js wire App Management -> Version Control subpage cleanly', () => {
     const settingsPath = path.join(REPO_ROOT, 'xpooladminpanel-main/src/components/Settings.jsx');
+    const configPath = path.join(REPO_ROOT, 'xpooladminpanel-main/src/components/settings/settingsConfig.js');
     const settingsSrc = fs.readFileSync(settingsPath, 'utf8');
+    const configSrc = fs.readFileSync(configPath, 'utf8');
     assert.match(settingsSrc, /AppVersionControlSection/);
-    assert.match(settingsSrc, /tab-app-management/);
+    assert.match(settingsSrc, /PlatformSettingsHome/);
+    assert.match(settingsSrc, /SettingsPageHeader/);
+    assert.doesNotMatch(settingsSrc, /role="tablist"/);
+    assert.match(configSrc, /tab-app-management/);
   });
 });

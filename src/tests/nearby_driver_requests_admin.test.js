@@ -33,9 +33,10 @@ test('PassengerDriverRequests module enforces human dialer workflow, GPS freshne
 
 test('Settings and NearbySettingsSection support admin-configurable nearby radius, caps, and expiry', () => {
   const settings = fs.readFileSync(path.join(ADMIN_SRC, 'components', 'Settings.jsx'), 'utf8');
+  const settingsConfig = fs.readFileSync(path.join(ADMIN_SRC, 'components', 'settings', 'settingsConfig.js'), 'utf8');
   const nearbySettings = fs.readFileSync(path.join(ADMIN_SRC, 'components', 'NearbySettingsSection.jsx'), 'utf8');
   assert.ok(settings.includes('NearbySettingsSection'));
-  assert.ok(settings.includes('data-testid="tab-nearby-settings"'));
+  assert.ok(settingsConfig.includes('tab-nearby-settings'));
   assert.ok(nearbySettings.includes('admin_update_nearby_settings'));
   assert.ok(nearbySettings.includes("hasPermission('settings.manage')"));
 });

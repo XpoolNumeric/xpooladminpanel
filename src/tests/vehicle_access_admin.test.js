@@ -125,13 +125,15 @@ describe('Admin Vehicle Access Management RBAC & Backend Rules', () => {
     assert.equal(nextTrip.vehicle_type, 'auto');
   });
 
-  it('confirms VehicleAccessSection and Settings tab wiring exist cleanly in admin panel', () => {
+  it('confirms VehicleAccessSection and Settings subpage wiring exist cleanly in admin panel', () => {
     const sectionSrc = fs.readFileSync(path.join(ADMIN_ROOT, 'src/components/VehicleAccessSection.jsx'), 'utf-8');
     const settingsSrc = fs.readFileSync(path.join(ADMIN_ROOT, 'src/components/Settings.jsx'), 'utf-8');
+    const configSrc = fs.readFileSync(path.join(ADMIN_ROOT, 'src/components/settings/settingsConfig.js'), 'utf-8');
     assert.match(sectionSrc, /Car \/ Cab/);
     assert.match(sectionSrc, /Bike/);
     assert.match(sectionSrc, /Auto/);
     assert.match(sectionSrc, /admin_update_vehicle_access/);
-    assert.match(settingsSrc, /Vehicle Access Management/);
+    assert.match(settingsSrc, /VehicleAccessSection/);
+    assert.match(configSrc, /Vehicle Access Management/);
   });
 });
