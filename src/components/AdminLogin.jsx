@@ -54,45 +54,62 @@ function AdminLogin() {
                 throw new Error("Authentication failed: No user returned.");
             }
 
-            // Verify administrative or staff privileges in staff_members or profiles
+            // Fail closed: require active staff_members row (never fall back to profiles.role alone!)
             const { data: staffMember } = await supabase
                 .from('staff_members')
                 .select('role, full_name, is_active')
                 .eq('id', user.id)
                 .maybeSingle();
 
-            const { data: profile } = await supabase
-                .from('profiles')
-                .select('role, user_role, full_name, email')
-                .eq('id', user.id)
-                .maybeSingle();
-
-            const role = staffMember?.role || profile?.role || profile?.user_role || user.app_metadata?.role;
-            const isAuthorized = staffMember ? Boolean(staffMember.is_active) : (role === 'admin' || role === 'super_admin');
-
-            if (!isAuthorized) {
+            if (!staffMember || staffMember.is_active !== true) {
                 await supabase.auth.signOut();
-                throw new Error("Access Denied: You do not have staff or administrative privileges.");
+                throw new Error("Access Denied: An active staff account is required.");
             }
 
-            // Set persistent state for the dashboard
-            localStorage.setItem('adminAuth', 'true');
-            localStorage.setItem('adminRole', role || 'staff');
-            localStorage.setItem('adminName', staffMember?.full_name || profile?.full_name || user.user_metadata?.full_name || 'Staff User');
+            // Phase 1: XPOOL-ADM-002 — Check & prompt TOTP MFA challenge when factor is enrolled
+            if (typeof supabase.auth.mfa?.listFactors === 'function') {
+                const { data: factorsData } = await supabase.auth.mfa.listFactors();
+                const verifiedTotp = (factorsData?.totp || []).find((f) => f.status === 'verified');
+                if (verifiedTotp) {
+                    const totpCode = window.prompt('Enter your 6-digit authenticator (TOTP) code:');
+                    if (!totpCode || !/^\d{6}$/.test(totpCode.trim())) {
+                        await supabase.auth.signOut();
+                        throw new Error('Valid 6-digit TOTP MFA code is required.');
+                    }
+                    const { data: challenge, error: chErr } = await supabase.auth.mfa.challenge({ factorId: verifiedTotp.id });
+                    if (chErr || !challenge?.id) {
+                        await supabase.auth.signOut();
+                        throw new Error('Failed to start MFA verification challenge.');
+                    }
+                    const { error: verErr } = await supabase.auth.mfa.verify({
+                        factorId: verifiedTotp.id,
+                        challengeId: challenge.id,
+                        code: totpCode.trim(),
+                    });
+                    if (verErr) {
+                        await supabase.auth.signOut();
+                        throw new Error('Invalid TOTP MFA code.');
+                    }
+                }
+            }
+
+            const role = staffMember.role;
+
+            // Display metadata only — authorization is always enforced server-side via JWT + RLS
+            localStorage.setItem('adminName', staffMember.full_name || user.user_metadata?.full_name || 'Staff User');
             localStorage.setItem('adminEmail', user.email);
             localStorage.setItem('adminAvatar', '');
-            
+
             // Direct staff to their primary authorized module
             let targetRoute = '/dashboard';
-            const effectiveRole = staffMember?.role || role;
-            if (effectiveRole === 'marketing') {
+            if (role === 'marketing') {
                 targetRoute = '/push-notifications';
-            } else if (effectiveRole === 'support') {
+            } else if (role === 'support') {
                 targetRoute = '/users';
-            } else if (effectiveRole === 'proofs_manager') {
+            } else if (role === 'proofs_manager') {
                 targetRoute = '/approvals';
             }
-            
+
             navigate(targetRoute);
         } catch (err) {
             console.error("Auth Error:", err);
@@ -177,7 +194,7 @@ function AdminLogin() {
                                 name="password"
                                 type="password"
                                 required
-                                minLength={6}
+                                autoComplete="current-password"
                                 placeholder="Secure Password"
                                 value={formData.password}
                                 onChange={handleChange}

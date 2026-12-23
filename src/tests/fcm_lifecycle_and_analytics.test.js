@@ -14,6 +14,7 @@ function loadSharedFcmModule() {
     // Stub Deno/esm.sh imports cleanly for offline unit testing of classification & batch delivery
     const patched = src
         .replace(/import\s+\{[^}]*\}\s+from\s+"https:\/\/esm\.sh\/@supabase\/supabase-js[^"]*";/, 'type SupabaseClient = any;')
+        .replace(/import\s+\{[^}]*\}\s+from\s+"\.\/cors\.ts";/, 'const strictCorsHeaders: Record<string, string> = {};')
         .replace(/Deno\.env\.get\(/g, '((k) => globalThis.__TEST_ENV__?.[k])(');
 
     const { code } = transformSync(patched, { loader: 'ts', format: 'cjs' });

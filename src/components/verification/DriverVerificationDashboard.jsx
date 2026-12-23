@@ -24,7 +24,7 @@ const CLASSIFICATION_STYLES = {
 };
 
 const PIPELINE_STAGES = [
-    { key: 'layer1', label: 'Layer 1: AI Document Intelligence (OpenRouter OCR & Tamper Scan)' },
+    { key: 'layer1', label: 'Layer 1: Document Intelligence (Manual Review / DPA-Approved OCR Only)' },
     { key: 'layer2', label: 'Layer 2: Cross-Document & Duplicate Hash Verification' },
     { key: 'layer3', label: 'Layer 3: Authorized Government Source Check' },
     { key: 'layer4', label: 'Layer 4: Trust Score & Risk Intelligence Report' },

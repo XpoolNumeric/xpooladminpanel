@@ -92,17 +92,15 @@ export async function getEffectivePermissions() {
         if (error) throw error;
         return data;
     } catch (err) {
-        console.warn('[staffService] RPC get_my_staff_permissions fallback:', err);
-        // Fallback for legacy admin
-        const isAdmin = localStorage.getItem('adminAuth') === 'true';
-        const role = localStorage.getItem('adminRole') || 'admin';
+        console.error('[staffService] RPC get_my_staff_permissions failed — failing closed:', err?.message || err);
+        // Phase 1: XPOOL-ADM-001 — FAIL CLOSED! Never trust localStorage or grant super_admin on RPC failure.
         return {
-            authenticated: isAdmin,
-            is_staff: isAdmin,
-            is_active: isAdmin,
-            is_super_admin: role === 'super_admin' || role === 'admin',
-            role: role,
-            permissions: role === 'super_admin' || role === 'admin' ? ROLE_TEMPLATES.super_admin : [],
+            authenticated: false,
+            is_staff: false,
+            is_active: false,
+            is_super_admin: false,
+            role: null,
+            permissions: [],
         };
     }
 }

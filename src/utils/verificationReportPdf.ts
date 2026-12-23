@@ -156,7 +156,7 @@ export function buildDriverVerificationPdfBytes(report: VerificationReportInput)
     pushWrapped('5. GOVERNANCE & AUDIT DISCLAIMER', { bold: true, size: 11 });
     pushWrapped(`Admin Decision: ${String(driver.status || 'pending').toUpperCase()}${driver.rejection_reason ? ` (Reason: ${driver.rejection_reason})` : ''}`);
     pushWrapped(`Audit Reference: ${session.id || 'N/A'}`);
-    pushWrapped('Disclaimer: AI analysis uses OpenRouter vision OCR as an internal decision-support aid. Official points (35/100) are awarded only upon verified government provider responses.');
+    pushWrapped('Disclaimer: External public/free LLM vision OCR is disabled for KYC documents unless a DPA-approved provider is explicitly configured. Official points (35/100) are awarded only upon verified government provider responses.');
 
     // Paginate into standard US Letter 612x792 pages (~48 lines per page)
     const linesPerPage = 48;

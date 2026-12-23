@@ -198,7 +198,7 @@ const WithdrawalRequests = () => {
             const { data: reqs, error } = await supabase
                 .from('withdrawal_requests')
                 .select('*, drivers:driver_id ( full_name, vehicle_number )')
-                .eq('status', 'pending')
+                .in('status', ['pending', 'pending_approval', 'awaiting_second_approval'])
                 .order('created_at', { ascending: true });
 
             if (error) throw error;
@@ -212,13 +212,25 @@ const WithdrawalRequests = () => {
     };
 
     const handleApprove = async (id, amount) => {
-        if (!confirm(`Are you sure you want to mark ₹${amount} as SENT? This will finalize the deduction.`)) return;
+        const utrInput = prompt(`Enter bank/UPI UTR reference for ₹${amount} (leave blank ONLY for first maker-checker approval step):`);
+        if (utrInput === null) return;
+        const utr = utrInput.trim() || null;
 
         try {
-            const { error } = await supabase.rpc('approve_withdrawal_request', { request_id: id });
+            const { data, error } = await supabase.rpc('approve_withdrawal_request', {
+                request_id: id,
+                p_utr_number: utr,
+                p_admin_note: utr ? `Manual verified payout UTR: ${utr}` : 'Approved via Payouts Hub'
+            });
             if (error) throw error;
 
-            toast.success('Funds Sent & Wallet Deducted');
+            if (data?.status === 'awaiting_second_approval') {
+                toast.success('First approval recorded. A second distinct approver must confirm.');
+            } else if (data?.status === 'completed') {
+                toast.success(`Payout completed (UTR recorded & escrow released).`);
+            } else {
+                toast.success('Withdrawal approved (awaiting payout settlement / UTR).');
+            }
             fetchRequests();
         } catch (error) {
             console.error(error);
@@ -227,22 +239,24 @@ const WithdrawalRequests = () => {
     };
 
     const handleReject = async (id) => {
-        const reason = prompt('Enter reason for rejection (e.g., Incorrect Details):');
+        const reason = prompt('Enter reason for rejection (funds held in escrow will be refunded to wallet):');
         if (!reason) return;
 
         try {
-            const { error } = await supabase
-                .from('withdrawal_requests')
-                .update({ status: 'rejected', admin_note: reason, updated_at: new Date() })
-                .eq('id', id);
+            const { data, error } = await supabase.rpc('reverse_withdrawal_atomic', {
+                p_request_id: id,
+                p_target_status: 'rejected',
+                p_reason: reason.trim()
+            });
 
             if (error) throw error;
+            if (!data?.success) throw new Error(data?.error || 'Rejection failed');
 
-            toast.success('Request Rejected');
+            toast.success('Request Rejected & Held Funds Refunded to Wallet');
             fetchRequests();
         } catch (error) {
             console.error(error);
-            toast.error('Rejection Failed');
+            toast.error(error.message || 'Rejection Failed');
         }
     };
 
