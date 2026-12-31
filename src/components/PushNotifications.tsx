@@ -44,7 +44,7 @@ interface BroadcastRecord {
     image_path: string | null;
     deep_link: string | null;
     scheduled_for: string | null;
-    status: 'draft' | 'scheduled' | 'processing' | 'sending' | 'sent' | 'partial' | 'failed' | 'cancelled';
+    status: 'draft' | 'scheduled' | 'processing' | 'sending' | 'sent' | 'partial' | 'failed' | 'cancelled' | 'expired';
     total_recipients: number;
     total_tokens: number;
     delivered_count: number;
@@ -63,6 +63,110 @@ interface BroadcastRecord {
     next_retry_at?: string | null;
     sent_at: string | null;
     created_at: string;
+    expires_at?: string | null;
+    content_deleted_at?: string | null;
+    image_deleted_at?: string | null;
+    cleanup_status?: 'pending' | 'in_progress' | 'completed' | 'partial_failed' | 'failed' | 'skipped' | null;
+    cleanup_attempts?: number;
+    last_cleanup_error?: string | null;
+}
+
+const EXPIRED_TITLE = 'Expired Notification';
+const EXPIRED_BODY = 'This notification has expired and its content has been automatically removed.';
+
+function isBroadcastExpired(record: Pick<BroadcastRecord, 'status' | 'expires_at' | 'content_deleted_at'>, nowMs = Date.now()): boolean {
+    if (record.status === 'expired' || Boolean(record.content_deleted_at)) return true;
+    if (record.expires_at && ['sent', 'partial'].includes(record.status)) {
+        const expMs = new Date(record.expires_at).getTime();
+        return Number.isFinite(expMs) && expMs <= nowMs;
+    }
+    return false;
+}
+
+function getEffectiveBroadcastDisplay(record: BroadcastRecord, nowMs = Date.now()) {
+    const expired = isBroadcastExpired(record, nowMs);
+    if (expired) {
+        return {
+            isExpired: true,
+            title: EXPIRED_TITLE,
+            message: EXPIRED_BODY,
+            imageUrl: null,
+            hadImage: Boolean(record.image_url || record.image_path || record.image_deleted_at),
+        };
+    }
+    return {
+        isExpired: false,
+        title: record.title,
+        message: record.message,
+        imageUrl: record.image_url,
+        hadImage: Boolean(record.image_url || record.image_path),
+    };
+}
+
+function formatValiditySummary(record: BroadcastRecord, nowMs = Date.now()): {
+    label: string;
+    subLabel: string | null;
+    toneClass: string;
+} {
+    if (record.status === 'scheduled' || record.status === 'draft' || record.status === 'processing' || record.status === 'sending') {
+        return {
+            label: 'Starts on send',
+            subLabel: '7-day validity',
+            toneClass: 'text-gray-400',
+        };
+    }
+    if (record.status === 'cancelled' || (record.status === 'failed' && !record.sent_at)) {
+        return { label: '—', subLabel: null, toneClass: 'text-gray-400' };
+    }
+
+    const effectiveExpiresAt =
+        record.expires_at ||
+        (record.sent_at ? new Date(new Date(record.sent_at).getTime() + 7 * 24 * 60 * 60 * 1000).toISOString() : null);
+
+    if (!effectiveExpiresAt) {
+        return { label: '—', subLabel: null, toneClass: 'text-gray-400' };
+    }
+
+    const expMs = new Date(effectiveExpiresAt).getTime();
+    const expired = isBroadcastExpired(record, nowMs);
+
+    if (expired) {
+        const cleanupLabel =
+            record.cleanup_status === 'completed'
+                ? 'Auto-cleaned'
+                : record.cleanup_status === 'partial_failed'
+                    ? 'Media retry queued'
+                    : record.cleanup_status === 'in_progress'
+                        ? 'Cleaning now…'
+                        : record.cleanup_status === 'failed'
+                            ? 'Cleanup retry queued'
+                            : 'Cleanup pending';
+        return {
+            label: 'Expired',
+            subLabel: cleanupLabel,
+            toneClass: 'text-slate-600',
+        };
+    }
+
+    const remainingMs = Math.max(0, expMs - nowMs);
+    const totalHours = Math.floor(remainingMs / (60 * 60 * 1000));
+    const days = Math.floor(totalHours / 24);
+    const hours = totalHours % 24;
+
+    const label =
+        days >= 2
+            ? `${days} days remaining`
+            : days === 1
+                ? `1 day ${hours}h left`
+                : totalHours >= 1
+                    ? `${totalHours}h remaining`
+                    : 'Expires soon';
+
+    return {
+        label,
+        subLabel: `Exp: ${formatIstTimestamp(effectiveExpiresAt)}`,
+        toneClass: days < 1 ? 'text-amber-600' : 'text-emerald-600',
+    };
 }
 
 function formatHumanDeliveryError(record: Pick<BroadcastRecord, 'last_error' | 'error_summary' | 'failed_count' | 'invalidated_tokens_count'>): string | null {
@@ -193,6 +297,7 @@ const STATUS_STYLE: Record<string, string> = {
     sending: 'bg-sky-100 text-sky-800 border-sky-200 animate-pulse',
     failed: 'bg-red-100 text-red-700 border-red-200',
     cancelled: 'bg-gray-100 text-gray-500 border-gray-200',
+    expired: 'bg-slate-100 text-slate-600 border-slate-300',
     draft: 'bg-gray-100 text-gray-700 border-gray-200',
 };
 
@@ -258,6 +363,9 @@ const PushNotifications = () => {
     const [statusFilter, setStatusFilter] = useState<string>('all');
     const [previewBroadcast, setPreviewBroadcast] = useState<BroadcastRecord | null>(null);
     const [previewLogs, setPreviewLogs] = useState<CampaignExecutionLog[]>([]);
+    const [deleteTarget, setDeleteTarget] = useState<BroadcastRecord | null>(null);
+    const [deleteInAppCopies, setDeleteInAppCopies] = useState(true);
+    const [isDeletingId, setIsDeletingId] = useState<string | null>(null);
     const [processingActionId, setProcessingActionId] = useState<string | null>(null);
     const [schedulerHealth, setSchedulerHealth] = useState<SchedulerHealthState | null>(null);
     const [showSchedulerLogs, setShowSchedulerLogs] = useState(false);
@@ -647,6 +755,40 @@ const PushNotifications = () => {
         }
     };
 
+    const handleConfirmDeleteBroadcast = async () => {
+        if (!canManage || !deleteTarget || isDeletingId) return;
+        const targetRecord = deleteTarget;
+        setIsDeletingId(targetRecord.id);
+        const tid = toast.loading('Deleting notification campaign…');
+        try {
+            const { data, error } = await supabase.functions.invoke('broadcast-notification', {
+                body: {
+                    action: 'delete',
+                    broadcastId: targetRecord.id,
+                    removeInAppCopies: deleteInAppCopies,
+                },
+            });
+            if (error || !data?.success) {
+                const msg = await extractFunctionErrorMessage(error, data, 'Delete failed');
+                throw new Error(msg);
+            }
+            setHistory((prev) => prev.filter((item) => item.id !== targetRecord.id));
+            if (previewBroadcast?.id === targetRecord.id) {
+                setPreviewBroadcast(null);
+            }
+            setDeleteTarget(null);
+            const parts = ['Notification deleted'];
+            if (data.notificationsRemoved > 0) parts.push(`${data.notificationsRemoved} inbox copy(s) removed`);
+            if (data.mediaCleaned > 0) parts.push(`${data.mediaCleaned} image cleaned`);
+            toast.success(parts.join(' • '), { id: tid });
+            await fetchBroadcastHistory();
+        } catch (err: any) {
+            toast.error(err?.message || 'Failed to delete notification', { id: tid });
+        } finally {
+            setIsDeletingId(null);
+        }
+    };
+
     const handleProcessDueScheduled = async () => {
         if (!canManage) return;
         setHistoryLoading(true);
@@ -673,18 +815,23 @@ const PushNotifications = () => {
         }
     };
 
-    // ─── Derived Analytics ─────────────────────────────────────────────
+    // ─── Derived Analytics (exclude expired notifications immediately) ───
+    const activeHistory = useMemo(
+        () => history.filter((item) => !isBroadcastExpired(item, nowTickMs)),
+        [history, nowTickMs]
+    );
+
     const analytics = useMemo(() => {
-        const total = history.length;
-        const scheduled = history.filter((h) => h.status === 'scheduled').length;
-        const retryPending = history.filter((h) => h.status === 'failed' && Boolean(h.next_retry_at)).length;
-        const delivered = history.reduce((acc, h) => acc + (h.delivered_count || 0), 0);
-        const withImages = history.filter((h) => Boolean(h.image_url)).length;
+        const total = activeHistory.length;
+        const scheduled = activeHistory.filter((h) => h.status === 'scheduled').length;
+        const retryPending = activeHistory.filter((h) => h.status === 'failed' && Boolean(h.next_retry_at)).length;
+        const delivered = activeHistory.reduce((acc, h) => acc + (h.delivered_count || 0), 0);
+        const withImages = activeHistory.filter((h) => Boolean(h.image_url)).length;
         return { total, scheduled, retryPending, delivered, withImages };
-    }, [history]);
+    }, [activeHistory]);
 
     const filteredHistory = useMemo(() => {
-        return history.filter((item) => {
+        return activeHistory.filter((item) => {
             if (statusFilter !== 'all' && item.status !== statusFilter) return false;
             if (historySearch.trim()) {
                 const q = historySearch.toLowerCase();
@@ -697,7 +844,7 @@ const PushNotifications = () => {
             }
             return true;
         });
-    }, [history, statusFilter, historySearch]);
+    }, [activeHistory, statusFilter, historySearch]);
 
     const ProgressBar = ({ current, max }: { current: number; max: number }) => {
         const pct = Math.min((current / max) * 100, 100);
@@ -721,11 +868,18 @@ const PushNotifications = () => {
 
     const previewCategoryBadge = CATEGORY_OPTIONS.find((c) => c.id === category);
 
+    const formatCompactDateTime = (iso: string | null | undefined): { date: string; time: string } => {
+        const full = formatIstTimestamp(iso);
+        if (!full || full === '—') return { date: '—', time: '' };
+        const [datePart, ...rest] = full.split(',');
+        return { date: (datePart || full).trim(), time: rest.join(',').trim() };
+    };
+
     // ─── Render ────────────────────────────────────────────────────────
     return (
         <PageLayout color="amber">
-            <div className="flex flex-col h-full bg-transparent overflow-y-auto pb-6">
-                <div className="max-w-[1400px] w-full mx-auto px-4 sm:px-6 flex flex-col gap-3">
+            <div className="flex flex-col h-full bg-transparent pb-6">
+                <div className="w-full flex flex-col gap-3">
 
                     {/* ── Header Row ───────────────────────────────────── */}
                     <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
@@ -764,7 +918,7 @@ const PushNotifications = () => {
                                     }`}
                                 >
                                     <History className="w-3.5 h-3.5" />
-                                    History ({history.length})
+                                    History ({activeHistory.length})
                                 </button>
                             </div>
 
@@ -1486,85 +1640,118 @@ const PushNotifications = () => {
                                             No broadcasts match your filters yet.
                                         </div>
                                     ) : (
-                                        <table className="w-full text-left border-collapse">
+                                        <table className="w-full text-left border-collapse table-auto">
                                             <thead>
                                                 <tr className="bg-gray-50/70 text-[10px] font-extrabold text-gray-500 uppercase tracking-wider border-b border-gray-100">
-                                                    <th className="py-3 px-4">Campaign</th>
-                                                    <th className="py-3 px-3">Audience & Cat.</th>
-                                                    <th className="py-3 px-3">Status</th>
-                                                    <th className="py-3 px-3">Delivery</th>
-                                                    <th className="py-3 px-3">Timestamp</th>
-                                                    <th className="py-3 px-4 text-right">Actions</th>
+                                                    <th className="py-2.5 pl-3 pr-2 w-[26%]">Campaign</th>
+                                                    <th className="py-2.5 px-2">Audience</th>
+                                                    <th className="py-2.5 px-2">Status</th>
+                                                    <th className="py-2.5 px-2">Delivery</th>
+                                                    <th className="py-2.5 px-2">Validity</th>
+                                                    <th className="py-2.5 px-2">Time (IST)</th>
+                                                    <th className="py-2.5 pl-2 pr-3 text-right">Actions</th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-gray-100 text-xs">
-                                                {filteredHistory.map((item) => (
+                                                {filteredHistory.map((item) => {
+                                                    const display = getEffectiveBroadcastDisplay(item, nowTickMs);
+                                                    const validity = formatValiditySummary(item, nowTickMs);
+                                                    const badgeStatus = display.isExpired ? 'expired' : item.status;
+                                                    const primaryTs = formatCompactDateTime(
+                                                        item.status === 'scheduled' && item.scheduled_for
+                                                            ? item.scheduled_for
+                                                            : item.completed_at || item.sent_at || item.last_attempt_at || item.created_at
+                                                    );
+                                                    const canDeleteItem = canManage && item.status !== 'processing' && item.status !== 'sending';
+                                                    return (
                                                     <tr key={item.id} className="hover:bg-amber-50/20 transition-colors">
-                                                        <td className="py-3 px-4 max-w-[340px]">
-                                                            <div className="flex items-center gap-3">
-                                                                {item.image_url ? (
+                                                        <td className="py-2.5 pl-3 pr-2 max-w-[230px]">
+                                                            <div className="flex items-center gap-2.5 min-w-0">
+                                                                {display.isExpired && display.hadImage ? (
+                                                                    <div
+                                                                        className="w-10 h-9 rounded-lg bg-slate-100 text-slate-400 border border-dashed border-slate-300 flex flex-col items-center justify-center shrink-0 text-[7.5px] font-bold leading-tight text-center px-0.5"
+                                                                        title="Image Expired"
+                                                                    >
+                                                                        <span>Image</span>
+                                                                        <span>Expired</span>
+                                                                    </div>
+                                                                ) : display.imageUrl ? (
                                                                     <img
-                                                                        src={item.image_url}
+                                                                        src={display.imageUrl}
                                                                         alt=""
-                                                                        className="w-12 h-10 rounded-lg object-cover border border-gray-200 shrink-0"
+                                                                        className="w-10 h-9 rounded-lg object-cover border border-gray-200 shrink-0"
                                                                     />
                                                                 ) : (
-                                                                    <div className="w-12 h-10 rounded-lg bg-gray-100 text-gray-400 flex items-center justify-center shrink-0">
-                                                                        <Bell className="w-4 h-4" />
+                                                                    <div className="w-10 h-9 rounded-lg bg-gray-100 text-gray-400 flex items-center justify-center shrink-0">
+                                                                        <Bell className="w-3.5 h-3.5" />
                                                                     </div>
                                                                 )}
-                                                                <div className="min-w-0">
-                                                                    <p className="font-bold text-gray-900 truncate">{item.title}</p>
-                                                                    <p className="text-[11px] text-gray-500 truncate">{item.message}</p>
+                                                                <div className="min-w-0 flex-1">
+                                                                    <p className={`font-bold truncate text-[12px] leading-snug ${display.isExpired ? 'text-slate-500 italic' : 'text-gray-900'}`}>
+                                                                        {display.title}
+                                                                    </p>
+                                                                    <p className={`text-[10.5px] truncate leading-snug ${display.isExpired ? 'text-slate-400 italic' : 'text-gray-500'}`}>
+                                                                        {display.message}
+                                                                    </p>
                                                                 </div>
                                                             </div>
                                                         </td>
-                                                        <td className="py-3 px-3 whitespace-nowrap">
-                                                            <div className="flex flex-col gap-1">
-                                                                <span className="font-bold text-gray-700 capitalize">{item.target_audience}</span>
-                                                                <span className="text-[10px] font-semibold text-gray-400 uppercase">{item.category}</span>
+                                                        <td className="py-2.5 px-2 whitespace-nowrap">
+                                                            <div className="flex flex-col gap-0.5">
+                                                                <span className="font-bold text-gray-700 capitalize text-[11px]">{item.target_audience}</span>
+                                                                <span className="text-[9.5px] font-semibold text-gray-400 uppercase">{item.category}</span>
                                                             </div>
                                                         </td>
-                                                        <td className="py-3 px-3 whitespace-nowrap">
-                                                            <div className="flex flex-col items-start gap-1">
-                                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${STATUS_STYLE[item.status] || STATUS_STYLE.draft}`}>
-                                                                    {item.status}
+                                                        <td className="py-2.5 px-2 whitespace-nowrap">
+                                                            <div className="flex flex-col items-start gap-0.5">
+                                                                <span className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-bold uppercase border ${STATUS_STYLE[badgeStatus] || STATUS_STYLE.draft}`}>
+                                                                    {badgeStatus}
                                                                 </span>
                                                                 {(item.attempt_count || 0) > 0 && (
-                                                                    <span className="text-[10px] text-gray-400 font-semibold">
-                                                                        Attempt {item.attempt_count}/{item.max_attempts || 3}
+                                                                    <span className="text-[9.5px] text-gray-400 font-semibold">
+                                                                        Try {item.attempt_count}/{item.max_attempts || 3}
                                                                     </span>
                                                                 )}
                                                                 {(item.last_error || item.error_summary) && (() => {
                                                                     const readableErr = formatHumanDeliveryError(item);
                                                                     return readableErr ? (
-                                                                        <span className="text-[10px] text-red-500 max-w-[190px] truncate" title={readableErr}>
+                                                                        <span className="text-[9.5px] text-red-500 max-w-[115px] truncate" title={readableErr}>
                                                                             {readableErr}
                                                                         </span>
                                                                     ) : null;
                                                                 })()}
                                                             </div>
                                                         </td>
-                                                        <td className="py-3 px-3 whitespace-nowrap">
+                                                        <td className="py-2.5 px-2 whitespace-nowrap">
                                                             <div className="text-[11px] font-semibold text-gray-700">
                                                                 {item.total_recipients.toLocaleString()} users
                                                             </div>
-                                                            <div className="text-[10px] text-gray-400">
+                                                            <div className="text-[9.5px] text-gray-400">
                                                                 <span className="text-emerald-600 font-bold">{item.delivered_count} ok</span>
                                                                 {' • '}
                                                                 <span className={item.failed_count > 0 ? 'text-red-500 font-bold' : ''}>{item.failed_count} fail</span>
                                                             </div>
                                                         </td>
-                                                        <td className="py-3 px-3 whitespace-nowrap text-[11px] text-gray-500">
+                                                        <td className="py-2.5 px-2 whitespace-nowrap text-[10.5px]">
+                                                            <div className="flex flex-col gap-0.5">
+                                                                <span className={`font-bold leading-snug ${validity.toneClass}`}>
+                                                                    {validity.label}
+                                                                </span>
+                                                                {validity.subLabel && (
+                                                                    <span className="text-[9.5px] text-gray-400 leading-snug">
+                                                                        {validity.subLabel.replace(/^Exp:\s*/, '').replace(/,\s*/, ' · ').replace(/\s*IST$/, '')}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        </td>
+                                                        <td className="py-2.5 px-2 whitespace-nowrap text-[10.5px] text-gray-500">
                                                             {item.status === 'scheduled' && item.scheduled_for ? (
                                                                 (() => {
                                                                     const cd = formatScheduleCountdown(item.scheduled_for, nowTickMs);
                                                                     return (
                                                                         <div className="flex flex-col gap-0.5">
-                                                                            <span className="font-semibold text-gray-700">
-                                                                                {formatIstTimestamp(item.scheduled_for)}
-                                                                            </span>
-                                                                            <span className={`text-[10px] font-bold ${cd.isOverdue ? 'text-amber-600' : cd.isDue ? 'text-indigo-600' : 'text-gray-400'}`}>
+                                                                            <span className="font-semibold text-gray-700 leading-snug">{primaryTs.date}</span>
+                                                                            <span className={`text-[9.5px] font-bold leading-snug ${cd.isOverdue ? 'text-amber-600' : cd.isDue ? 'text-indigo-600' : 'text-gray-400'}`}>
                                                                                 {cd.text}
                                                                             </span>
                                                                         </div>
@@ -1572,29 +1759,30 @@ const PushNotifications = () => {
                                                                 })()
                                                             ) : item.status === 'failed' && item.next_retry_at ? (
                                                                 <div className="flex flex-col gap-0.5">
-                                                                    <span>Attempt: {formatIstTimestamp(item.last_attempt_at || item.created_at)}</span>
-                                                                    <span className="text-[10px] font-bold text-amber-600">
-                                                                        Next retry: {formatIstTimestamp(item.next_retry_at)}
+                                                                    <span className="leading-snug">{formatCompactDateTime(item.last_attempt_at || item.created_at).date}</span>
+                                                                    <span className="text-[9.5px] font-bold text-amber-600 leading-snug">
+                                                                        Retry: {formatCompactDateTime(item.next_retry_at).time.replace(/\s*IST$/, '')}
                                                                     </span>
                                                                 </div>
                                                             ) : (
                                                                 <div className="flex flex-col gap-0.5">
-                                                                    <span>{formatIstTimestamp(item.completed_at || item.sent_at || item.last_attempt_at || item.created_at)}</span>
-                                                                    {item.scheduled_for && (
-                                                                        <span className="text-[10px] text-gray-400">
-                                                                            Sched: {formatIstTimestamp(item.scheduled_for)}
+                                                                    <span className="font-medium text-gray-700 leading-snug">{primaryTs.date}</span>
+                                                                    {primaryTs.time && (
+                                                                        <span className="text-[9.5px] text-gray-400 leading-snug">
+                                                                            {primaryTs.time.replace(/\s*IST$/, '')}
                                                                         </span>
                                                                     )}
                                                                 </div>
                                                             )}
                                                         </td>
-                                                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                                                            <div className="inline-flex items-center gap-1.5">
+                                                        <td className="py-2.5 pl-2 pr-3 text-right whitespace-nowrap">
+                                                            <div className="inline-flex items-center justify-end gap-1">
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => setPreviewBroadcast(item)}
-                                                                    className="p-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700"
+                                                                    className="p-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors"
                                                                     title="Inspect Broadcast"
+                                                                    aria-label="Inspect Broadcast"
                                                                 >
                                                                     <Eye className="w-3.5 h-3.5" />
                                                                 </button>
@@ -1606,23 +1794,40 @@ const PushNotifications = () => {
                                                                             onClick={() => handleSendScheduledNow(item.id)}
                                                                             className="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold"
                                                                         >
-                                                                            Send Now
+                                                                            Send
                                                                         </button>
                                                                         <button
                                                                             type="button"
                                                                             disabled={processingActionId === item.id}
                                                                             onClick={() => handleCancelScheduled(item.id)}
-                                                                            className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600"
+                                                                            className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 transition-colors"
                                                                             title="Cancel Scheduled"
+                                                                            aria-label="Cancel Scheduled"
                                                                         >
                                                                             <Ban className="w-3.5 h-3.5" />
                                                                         </button>
                                                                     </>
                                                                 )}
+                                                                {canDeleteItem && (
+                                                                    <button
+                                                                        type="button"
+                                                                        disabled={isDeletingId === item.id}
+                                                                        onClick={() => {
+                                                                            setDeleteInAppCopies(true);
+                                                                            setDeleteTarget(item);
+                                                                        }}
+                                                                        className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 transition-colors disabled:opacity-50"
+                                                                        title="Delete Notification"
+                                                                        aria-label="Delete Notification"
+                                                                    >
+                                                                        <Trash2 className="w-3.5 h-3.5" />
+                                                                    </button>
+                                                                )}
                                                             </div>
                                                         </td>
                                                     </tr>
-                                                ))}
+                                                    );
+                                                })}
                                             </tbody>
                                         </table>
                                     )}
@@ -1736,25 +1941,40 @@ const PushNotifications = () => {
                                 </button>
                             </div>
 
-                            <div className="bg-gray-50 rounded-xl p-4 border border-gray-100 mb-4">
-                                <div className="flex items-center justify-between gap-2 mb-2">
-                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${STATUS_STYLE[previewBroadcast.status] || ''}`}>
-                                        {previewBroadcast.status}
-                                    </span>
-                                    <span className="text-[11px] font-bold text-gray-500 uppercase">
-                                        {previewBroadcast.category} • {previewBroadcast.target_audience}
-                                    </span>
-                                </div>
-                                <h4 className="font-extrabold text-gray-900 text-sm">{previewBroadcast.title}</h4>
-                                <p className="text-xs text-gray-600 mt-1 leading-relaxed">{previewBroadcast.message}</p>
-                                {previewBroadcast.image_url && (
-                                    <img
-                                        src={previewBroadcast.image_url}
-                                        alt="Broadcast media"
-                                        className="w-full max-h-60 object-contain rounded-xl mt-3 border border-gray-200 bg-white"
-                                    />
-                                )}
-                            </div>
+                            {(() => {
+                                const modalDisplay = getEffectiveBroadcastDisplay(previewBroadcast, nowTickMs);
+                                const modalBadge = modalDisplay.isExpired ? 'expired' : previewBroadcast.status;
+                                return (
+                                    <div className="bg-gray-50 rounded-xl p-4 border border-gray-100 mb-4">
+                                        <div className="flex items-center justify-between gap-2 mb-2">
+                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${STATUS_STYLE[modalBadge] || ''}`}>
+                                                {modalBadge}
+                                            </span>
+                                            <span className="text-[11px] font-bold text-gray-500 uppercase">
+                                                {previewBroadcast.category} • {previewBroadcast.target_audience}
+                                            </span>
+                                        </div>
+                                        <h4 className={`font-extrabold text-sm ${modalDisplay.isExpired ? 'text-slate-500 italic' : 'text-gray-900'}`}>
+                                            {modalDisplay.title}
+                                        </h4>
+                                        <p className={`text-xs mt-1 leading-relaxed ${modalDisplay.isExpired ? 'text-slate-400 italic' : 'text-gray-600'}`}>
+                                            {modalDisplay.message}
+                                        </p>
+                                        {modalDisplay.isExpired && modalDisplay.hadImage ? (
+                                            <div className="w-full h-28 rounded-xl mt-3 border border-dashed border-slate-300 bg-slate-100 text-slate-500 flex flex-col items-center justify-center gap-1 text-xs font-bold">
+                                                <ImagePlus className="w-5 h-5 text-slate-400" />
+                                                <span>Image Expired</span>
+                                            </div>
+                                        ) : modalDisplay.imageUrl ? (
+                                            <img
+                                                src={modalDisplay.imageUrl}
+                                                alt="Broadcast media"
+                                                className="w-full max-h-60 object-contain rounded-xl mt-3 border border-gray-200 bg-white"
+                                            />
+                                        ) : null}
+                                    </div>
+                                );
+                            })()}
 
                             <div className="grid grid-cols-4 gap-2 text-center">
                                 <div className="bg-gray-50 p-2.5 rounded-xl">
@@ -1796,6 +2016,36 @@ const PushNotifications = () => {
                                 <p className="mt-3 text-[11px] text-red-700 bg-red-50 border border-red-100 rounded-lg p-2.5 font-medium">
                                     {formatHumanDeliveryError(previewBroadcast)}
                                 </p>
+                            )}
+
+                            {(previewBroadcast.expires_at || previewBroadcast.content_deleted_at || previewBroadcast.image_deleted_at || previewBroadcast.cleanup_status) && (
+                                <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                                    {previewBroadcast.expires_at && (
+                                        <div>
+                                            <span className="text-slate-400 font-bold uppercase text-[9px] block">Expires At (IST)</span>
+                                            <span className="font-semibold text-slate-700">{formatIstTimestamp(previewBroadcast.expires_at)}</span>
+                                        </div>
+                                    )}
+                                    <div>
+                                        <span className="text-slate-400 font-bold uppercase text-[9px] block">Cleanup Status</span>
+                                        <span className="font-bold text-slate-700 capitalize">
+                                            {(previewBroadcast.cleanup_status || 'pending').replace('_', ' ')}
+                                            {(previewBroadcast.cleanup_attempts || 0) > 0 ? ` (${previewBroadcast.cleanup_attempts}x)` : ''}
+                                        </span>
+                                    </div>
+                                    {previewBroadcast.content_deleted_at && (
+                                        <div>
+                                            <span className="text-slate-400 font-bold uppercase text-[9px] block">Content Deleted</span>
+                                            <span className="font-semibold text-slate-700">{formatIstTimestamp(previewBroadcast.content_deleted_at)}</span>
+                                        </div>
+                                    )}
+                                    {previewBroadcast.image_deleted_at && (
+                                        <div>
+                                            <span className="text-slate-400 font-bold uppercase text-[9px] block">Image Deleted</span>
+                                            <span className="font-semibold text-slate-700">{formatIstTimestamp(previewBroadcast.image_deleted_at)}</span>
+                                        </div>
+                                    )}
+                                </div>
                             )}
 
                             {(previewBroadcast.scheduled_for || previewBroadcast.started_at || previewBroadcast.next_retry_at) && (
@@ -1846,6 +2096,101 @@ const PushNotifications = () => {
                                     </div>
                                 </div>
                             )}
+
+                            {canManage && previewBroadcast.status !== 'processing' && previewBroadcast.status !== 'sending' && (
+                                <div className="mt-4 pt-3 border-t border-gray-100 flex justify-end">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setDeleteInAppCopies(true);
+                                            setDeleteTarget(previewBroadcast);
+                                        }}
+                                        className="px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-xs font-bold flex items-center gap-1.5 transition-colors"
+                                    >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                        Delete Notification
+                                    </button>
+                                </div>
+                            )}
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
+
+            {/* ── Delete Broadcast Confirmation Modal ────────────────── */}
+            <AnimatePresence>
+                {deleteTarget && (
+                    <motion.div
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        className="fixed inset-0 bg-black/55 backdrop-blur-sm flex items-center justify-center z-[60] p-4"
+                        onClick={() => !isDeletingId && setDeleteTarget(null)}
+                    >
+                        <motion.div
+                            initial={{ scale: 0.92, opacity: 0, y: 12 }}
+                            animate={{ scale: 1, opacity: 1, y: 0 }}
+                            exit={{ scale: 0.92, opacity: 0, y: 12 }}
+                            transition={{ type: 'spring', stiffness: 320, damping: 26 }}
+                            className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl"
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            <div className="flex items-center gap-3 mb-3">
+                                <div className="p-2 bg-red-100 rounded-xl shrink-0">
+                                    <Trash2 className="w-5 h-5 text-red-600" />
+                                </div>
+                                <div>
+                                    <h3 className="text-base font-extrabold text-gray-900">Delete Notification?</h3>
+                                    <p className="text-xs text-gray-500">This permanently removes the campaign from history.</p>
+                                </div>
+                            </div>
+
+                            <div className="bg-gray-50 rounded-xl p-3 border border-gray-100 mb-3">
+                                <p className="text-xs font-bold text-gray-900 truncate">
+                                    {getEffectiveBroadcastDisplay(deleteTarget, nowTickMs).title}
+                                </p>
+                                <p className="text-[11px] text-gray-500 truncate mt-0.5">
+                                    {getEffectiveBroadcastDisplay(deleteTarget, nowTickMs).message}
+                                </p>
+                                <p className="text-[10px] text-gray-400 font-semibold mt-1.5 uppercase">
+                                    {deleteTarget.status} • {deleteTarget.target_audience} • {deleteTarget.category}
+                                </p>
+                            </div>
+
+                            <label className="flex items-start gap-2 text-xs text-gray-700 bg-amber-50/70 border border-amber-200/80 rounded-xl p-3 mb-3 cursor-pointer select-none">
+                                <input
+                                    type="checkbox"
+                                    checked={deleteInAppCopies}
+                                    onChange={(e) => setDeleteInAppCopies(e.target.checked)}
+                                    className="mt-0.5 rounded border-gray-300 text-red-600 focus:ring-red-500"
+                                />
+                                <span>
+                                    Also remove this notification from users&apos; in-app inbox.
+                                    <span className="block text-[10.5px] text-gray-500 mt-0.5">
+                                        Note: Push notifications already delivered to phone OS notification trays cannot be recalled remotely.
+                                    </span>
+                                </span>
+                            </label>
+
+                            <div className="flex gap-2.5">
+                                <button
+                                    type="button"
+                                    disabled={Boolean(isDeletingId)}
+                                    onClick={() => setDeleteTarget(null)}
+                                    className="flex-1 px-4 py-2.5 rounded-xl border border-gray-200 text-gray-700 font-semibold hover:bg-gray-50 transition-colors text-xs disabled:opacity-50"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={Boolean(isDeletingId)}
+                                    onClick={handleConfirmDeleteBroadcast}
+                                    className="flex-1 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold transition-colors shadow-md shadow-red-200/50 text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+                                >
+                                    {isDeletingId ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                                    {isDeletingId ? 'Deleting…' : 'Delete Permanently'}
+                                </button>
+                            </div>
                         </motion.div>
                     </motion.div>
                 )}
