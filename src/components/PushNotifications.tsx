@@ -5,7 +5,12 @@ import {
     Trash2, RefreshCw, CheckCheck, AlertTriangle, Check,
     ImagePlus, UploadCloud, X, Calendar, History, Eye, Tag, Link2, Ban
 } from 'lucide-react';
-import { supabase } from '../supabaseClient';
+import { supabase, getSupabaseConfigError } from '../supabaseClient';
+import {
+    BroadcastClientError,
+    diagnoseBroadcastError,
+    logSanitizedBroadcastError,
+} from '../utils/broadcastDiagnostics';
 import toast from 'react-hot-toast';
 import PageLayout from './shared/PageLayout';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -589,26 +594,89 @@ const PushNotifications = () => {
     }, [title, message, type, category, target, deepLink, sendMode, scheduledFor, uploadedMedia?.imageUrl]);
 
     const extractFunctionErrorMessage = useCallback(async (error: any, data: any, fallback: string) => {
-        if (data?.message) {
-            return data.error ? `${data.message} (${data.error})` : String(data.message);
+        const diag = await diagnoseBroadcastError(error, data, { fallback });
+        return diag.userMessage;
+    }, []);
+
+    const invokeBroadcastFunction = useCallback(async (
+        body: Record<string, unknown>,
+        options: { fallback: string; timeoutMs?: number; allowTransientRetry?: boolean }
+    ) => {
+        const actionName = String(body.action || 'send');
+        const timeoutMs = options.timeoutMs ?? (actionName === 'send' || actionName === 'process_scheduled' ? 60_000 : 30_000);
+        const allowRetry = Boolean(options.allowTransientRetry && (body.idempotencyKey || body.broadcastId));
+
+        const configIssue = getSupabaseConfigError();
+        if (configIssue) {
+            const diag = await diagnoseBroadcastError(
+                { name: 'ConfigError', message: configIssue },
+                { error: 'CONFIG_MISSING', message: configIssue },
+                { fallback: options.fallback }
+            );
+            logSanitizedBroadcastError(actionName, diag, { attempt: 1, hasIdempotencyKey: Boolean(body.idempotencyKey) });
+            throw new BroadcastClientError(diag);
         }
-        if (data?.error && typeof data.error === 'string') {
-            return data.error;
-        }
-        try {
-            if (error?.context && typeof error.context.json === 'function') {
-                const body = await error.context.json();
-                if (body?.message) {
-                    return body.error ? `${body.message} (${body.error})` : String(body.message);
-                }
-                if (body?.error) {
-                    return String(body.error);
-                }
+
+        // Ensure a valid, fresh session JWT is attached (never bypass authentication)
+        let accessToken: string | null = null;
+        const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+        let session = sessionData?.session ?? null;
+
+        const isExpiringSoon =
+            Boolean(session?.expires_at) && (Number(session!.expires_at) * 1000 - Date.now() < 60_000);
+
+        if ((!session?.access_token || isExpiringSoon) && typeof supabase.auth.refreshSession === 'function') {
+            const { data: refreshed } = await supabase.auth.refreshSession();
+            if (refreshed?.session?.access_token) {
+                session = refreshed.session;
             }
-        } catch {
-            // Ignore non-JSON error responses
         }
-        return error?.message || fallback;
+
+        accessToken = session?.access_token || null;
+        if (sessionErr || !accessToken) {
+            const diag = await diagnoseBroadcastError(
+                { name: 'AuthError', message: 'Your admin session has expired. Please sign in again.' },
+                { error: 'SESSION_EXPIRED', message: 'Your admin session has expired. Please sign in again.' },
+                { fallback: options.fallback }
+            );
+            logSanitizedBroadcastError(actionName, diag, { attempt: 1, hasIdempotencyKey: Boolean(body.idempotencyKey) });
+            throw new BroadcastClientError(diag);
+        }
+
+        const maxAttempts = allowRetry ? 2 : 1;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            const startedMs = Date.now();
+            const { data, error } = await supabase.functions.invoke('broadcast-notification', {
+                body,
+                headers: { Authorization: `Bearer ${accessToken}` },
+                timeout: timeoutMs,
+            });
+
+            if (!error && data?.success) {
+                return data;
+            }
+
+            const diag = await diagnoseBroadcastError(error, data, { fallback: options.fallback });
+            logSanitizedBroadcastError(actionName, diag, {
+                attempt,
+                hasIdempotencyKey: Boolean(body.idempotencyKey),
+                durationMs: Date.now() - startedMs,
+            });
+
+            const canRetryThis =
+                attempt < maxAttempts &&
+                diag.retryable &&
+                diag.category === 'FUNCTION_UNAVAILABLE';
+
+            if (canRetryThis) {
+                await new Promise((resolve) => setTimeout(resolve, 900));
+                continue;
+            }
+
+            throw new BroadcastClientError(diag);
+        }
+
+        throw new Error(options.fallback);
     }, []);
 
     // ─── Send / Schedule Broadcast ─────────────────────────────────────
@@ -646,8 +714,8 @@ const PushNotifications = () => {
         );
 
         try {
-            const { data, error } = await supabase.functions.invoke('broadcast-notification', {
-                body: {
+            const data = await invokeBroadcastFunction(
+                {
                     action: sendMode === 'schedule' ? 'schedule' : 'send',
                     idempotencyKey: idempotencyKeyRef.current,
                     title: title.trim(),
@@ -660,12 +728,12 @@ const PushNotifications = () => {
                     deepLink: deepLink || 'notifications',
                     scheduledFor: sendMode === 'schedule' ? scheduledUtcIso : null,
                 },
-            });
-
-            if (error || !data?.success) {
-                const msg = await extractFunctionErrorMessage(error, data, 'Broadcast dispatch failed');
-                throw new Error(msg);
-            }
+                {
+                    fallback: 'Broadcast dispatch failed',
+                    timeoutMs: sendMode === 'schedule' ? 30_000 : 60_000,
+                    allowTransientRetry: true,
+                }
+            );
 
             if (sendMode === 'schedule') {
                 toast.success('Broadcast scheduled successfully!', { id: loadingToast, duration: 4000 });
@@ -718,13 +786,10 @@ const PushNotifications = () => {
         setProcessingActionId(broadcastId);
         const tid = toast.loading('Dispatching scheduled broadcast…');
         try {
-            const { data, error } = await supabase.functions.invoke('broadcast-notification', {
-                body: { action: 'send', broadcastId },
-            });
-            if (error || !data?.success) {
-                const msg = await extractFunctionErrorMessage(error, data, 'Dispatch failed');
-                throw new Error(msg);
-            }
+            const data = await invokeBroadcastFunction(
+                { action: 'send', broadcastId },
+                { fallback: 'Dispatch failed', timeoutMs: 60_000, allowTransientRetry: true }
+            );
             toast.success(`Dispatched (${data.deliveredCount ?? 0} FCM delivered)`, { id: tid });
             await fetchBroadcastHistory();
         } catch (err: any) {
@@ -739,13 +804,10 @@ const PushNotifications = () => {
         setProcessingActionId(broadcastId);
         const tid = toast.loading('Cancelling scheduled broadcast…');
         try {
-            const { data, error } = await supabase.functions.invoke('broadcast-notification', {
-                body: { action: 'cancel', broadcastId },
-            });
-            if (error || !data?.success) {
-                const msg = await extractFunctionErrorMessage(error, data, 'Cancel failed');
-                throw new Error(msg);
-            }
+            const data = await invokeBroadcastFunction(
+                { action: 'cancel', broadcastId },
+                { fallback: 'Cancel failed', timeoutMs: 30_000 }
+            );
             toast.success(data.mediaCleaned ? 'Cancelled & unused media cleaned up' : 'Broadcast cancelled', { id: tid });
             await fetchBroadcastHistory();
         } catch (err: any) {
@@ -761,17 +823,14 @@ const PushNotifications = () => {
         setIsDeletingId(targetRecord.id);
         const tid = toast.loading('Deleting notification campaign…');
         try {
-            const { data, error } = await supabase.functions.invoke('broadcast-notification', {
-                body: {
+            const data = await invokeBroadcastFunction(
+                {
                     action: 'delete',
                     broadcastId: targetRecord.id,
                     removeInAppCopies: deleteInAppCopies,
                 },
-            });
-            if (error || !data?.success) {
-                const msg = await extractFunctionErrorMessage(error, data, 'Delete failed');
-                throw new Error(msg);
-            }
+                { fallback: 'Delete failed', timeoutMs: 30_000 }
+            );
             setHistory((prev) => prev.filter((item) => item.id !== targetRecord.id));
             if (previewBroadcast?.id === targetRecord.id) {
                 setPreviewBroadcast(null);
@@ -794,13 +853,10 @@ const PushNotifications = () => {
         setHistoryLoading(true);
         const tid = toast.loading('Checking due scheduled broadcasts…');
         try {
-            const { data, error } = await supabase.functions.invoke('broadcast-notification', {
-                body: { action: 'process_scheduled' },
-            });
-            if (error || !data?.success) {
-                const msg = await extractFunctionErrorMessage(error, data, 'Check failed');
-                throw new Error(msg);
-            }
+            const data = await invokeBroadcastFunction(
+                { action: 'process_scheduled' },
+                { fallback: 'Check failed', timeoutMs: 60_000 }
+            );
             toast.success(
                 data.processedCount > 0
                     ? `Dispatched ${data.processedCount} due broadcast(s)`
