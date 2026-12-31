@@ -39,6 +39,10 @@ function AdminLogin() {
                 throw new Error("Email and password are required.");
             }
 
+            if (password.length < 12) {
+                throw new Error("Admin password must be at least 12 characters.");
+            }
+
             // Real Supabase Auth login
             const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
                 email: inputEmail,
@@ -194,8 +198,9 @@ function AdminLogin() {
                                 name="password"
                                 type="password"
                                 required
+                                minLength={12}
                                 autoComplete="current-password"
-                                placeholder="Secure Password"
+                                placeholder="Secure Password (min 12 chars)"
                                 value={formData.password}
                                 onChange={handleChange}
                                 className="glass-input w-full pl-12 pr-4 py-3.5 rounded-xl text-gray-900 font-semibold placeholder-gray-400 shadow-sm"
